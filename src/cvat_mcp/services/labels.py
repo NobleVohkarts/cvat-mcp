@@ -37,7 +37,10 @@ def label_ref(client: Client, label_id: int) -> LabelRef:
             f"label {label_id} is part of a skeleton; edit or delete the skeleton in the CVAT UI"
         )
     # CVAT leaves out the id that doesn't apply instead of sending null
-    return LabelRef(label, getattr(label, "task_id", None), getattr(label, "project_id", None))
+    ref = LabelRef(label, getattr(label, "task_id", None), getattr(label, "project_id", None))
+    if ref.task_id is None and ref.project_id is None:
+        raise InvalidArgument(f"label {label_id} belongs to neither a task nor a project")
+    return ref
 
 
 def _resent(attribute, **changes) -> models.AttributeRequest:
@@ -82,16 +85,18 @@ def _changed_attribute(label, change: AttributeChange, taken: set[str]) -> model
             f"label {label.name!r} has no attribute {change.name!r}; its attributes: "
             + ", ".join(by_name)
         )
-    if change.new_name is not None and change.new_name in taken - {change.name}:
+    if change.new_name is not None and change.new_name.strip() in taken - {change.name}:
         raise InvalidArgument(f"label {label.name!r} already has an attribute {change.new_name!r}")
     kind = current.input_type.value
     if change.add_values and kind not in APPENDABLE:
         raise InvalidArgument(
             f"attribute {change.name!r} is {kind}: only select or radio attributes take more values"
         )
+    if had := [v for v in change.add_values if v in current.values]:
+        raise InvalidArgument(f"attribute {change.name!r} already has the value {had[0]!r}")
     request = _resent(
         current,
-        name=change.new_name or current.name,
+        name=(change.new_name or current.name).strip(),
         values=[*current.values, *change.add_values],
         default_value=current.default_value,
     )
@@ -120,9 +125,20 @@ def update_label(  # pylint: disable=too-many-arguments,too-many-positional-argu
     added_names = [a.name for a in added]
     if len(set(added_names)) < len(added_names):
         raise InvalidArgument("an attribute is listed twice in add_attributes")
-    for change in change_attributes or []:
+    changes, new_names = change_attributes or [], []
+    for change in changes:
         if change.new_name is None and not change.add_values and change.default_value is None:
             raise InvalidArgument(f"nothing to change for attribute {change.name!r}")
+        if [c.name for c in changes].count(change.name) > 1:
+            # each change is sent as the whole attribute: a second one would undo the first
+            raise InvalidArgument(f"attribute {change.name!r} is listed twice in change_attributes")
+        check_name(change.new_name, "attribute")
+        if change.new_name is not None:
+            new_names.append(change.new_name.strip())
+        if dup := [v for v in change.add_values if change.add_values.count(v) > 1]:
+            raise InvalidArgument(f"value {dup[0]!r} is listed twice in add_values")
+    if dup := [n for n in new_names if new_names.count(n) > 1]:
+        raise InvalidArgument(f"two attributes can't both be renamed to {dup[0]!r}")
 
     label, task_id, project_id = label_ref(client, label_id)
     if type_ is not None and str(label.type) == "skeleton":
@@ -168,6 +184,15 @@ class LabelDeletion(BaseModel):
     annotations: int | None = None
 
 
+def _uses(task, label_id: int) -> int:
+    """Objects and tags with the label in the task, ground truth included (the task's own
+    annotations leave the GT job out, but deleting the label takes its objects too)."""
+    # shortcut: downloads every annotation to count them; upgrade if CVAT adds per-label counts.
+    downloads = [task.get_annotations()]
+    downloads += [j.get_annotations() for j in task.get_jobs() if str(j.type) == "ground_truth"]
+    return sum(label_ids(found).count(label_id) for found in downloads)
+
+
 def _checked_label(client: Client, label_id: int, attributes: list[str] | None, count: bool):
     """The label and what deleting it (or those attributes) would take; refuses unless this
     server's user owns the label's task, or its project and every task in it."""
@@ -190,9 +215,7 @@ def _checked_label(client: Client, label_id: int, attributes: list[str] | None, 
         require_own(client, tasks[0], f"task #{task_id}")
     used = None
     if count:
-        # shortcut: downloads every task's annotations to count them; upgrade if CVAT adds
-        # per-label counts.
-        used = sum(label_ids(t.get_annotations()).count(label.id) for t in tasks)
+        used = sum(_uses(task, label.id) for task in tasks)
     return label, LabelDeletion(
         label_id=label.id,
         name=label.name,
