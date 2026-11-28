@@ -101,6 +101,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "create_cloud_storage",
         "create_gt_job",
         "create_issue",
+        "create_project",
         "create_task",
         "delete_annotations",
         "delete_cloud_storage",
@@ -113,6 +114,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "update_cloud_storage",
         "update_issue",
         "update_job",
+        "update_project",
         "update_quality_settings",
         "update_task",
     ]

@@ -2,7 +2,8 @@ from mcp.server.mcpserver import Context
 
 from cvat_mcp.server import get_client, settings, tool
 from cvat_mcp.services import projects
-from cvat_mcp.services.projects import ProjectDetails, ProjectList
+from cvat_mcp.services.projects import ProjectDetails, ProjectList, SavedProject
+from cvat_mcp.services.task_edits import LabelSpec
 
 
 @tool()
@@ -21,3 +22,34 @@ def get_project(ctx: Context, project_id: int) -> ProjectDetails:
     the project uses them) and its newest 50 tasks, with task_count for all of them. Use
     list_tasks(project_id=...) for more of its tasks."""
     return projects.get_project(get_client(ctx), settings.url, project_id)
+
+
+@tool(write=True)
+def create_project(
+    ctx: Context,
+    name: str,
+    labels: list[LabelSpec] | None = None,
+    assignee: str | None = None,
+) -> SavedProject:
+    """Use to create a project in the personal workspace, only when the user asks. Labels are
+    given inline (same shape as create_task) or left out: a project without labels can take them
+    from a dataset import later. assignee is a CVAT username. Tasks join it through
+    create_task(project_id=...) or update_task(project_id=...) and then use its labels. Returns
+    the project id, its labels and a CVAT UI link."""
+    return projects.create_project(get_client(ctx), settings.url, name, labels, assignee)
+
+
+@tool(write=True)
+def update_project(
+    ctx: Context,
+    project_id: int,
+    name: str | None = None,
+    assignee: str | None = None,
+    add_labels: list[LabelSpec] | None = None,
+) -> SavedProject:
+    """Use to rename a project, assign it (a CVAT username; "" unassigns) or add labels to it,
+    only when the user asks. Give only what changes. Added labels apply to every task of the
+    project; labels are never removed here (removing a label deletes its annotations)."""
+    return projects.update_project(
+        get_client(ctx), settings.url, project_id, name, assignee, add_labels
+    )
