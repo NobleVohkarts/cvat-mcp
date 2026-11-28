@@ -8,7 +8,13 @@ from mcp_types import ClientCapabilities, ElicitationCapability, FormElicitation
 
 from cvat_mcp.confirm import YES
 from cvat_mcp.errors import InvalidArgument
-from cvat_mcp.services.labels import AttributeChange, LabelDeletion, delete_label, update_label
+from cvat_mcp.services.labels import (
+    AttributeChange,
+    LabelDeletion,
+    check_label_delete,
+    delete_label,
+    update_label,
+)
 from cvat_mcp.services.task_edits import AttributeSpec
 from cvat_mcp.tools import labels as tools
 
@@ -44,11 +50,9 @@ def _label(
     )
 
 
-def _client(label=None, organization=None):
+def _client(label=None):
     label = label or _label()
-    owner = Obj(
-        id=4 if hasattr(label, "project_id") else 7, organization=organization, tasks=Obj(count=3)
-    )
+    owner = Obj(tasks=Obj(count=3))  # a project as projects_api.retrieve shows it
     return Obj(
         api_client=Obj(
             labels_api=Obj(
@@ -162,11 +166,15 @@ def test_update_label_argument_errors_need_no_requests(kw, match):
     client.api_client.labels_api.retrieve.assert_not_called()
 
 
-def test_label_tools_refuse_sublabels():
-    client = _client(_label(has_parent=True))
+@pytest.mark.parametrize(
+    "call", [lambda c: _update(c, name="x"), lambda c: delete_label(c, 1, None)]
+)
+def test_label_tools_refuse_sublabels(call):
+    client = _delete_client(_label(has_parent=True), [_annotated(7)])
     with pytest.raises(InvalidArgument, match="part of a skeleton"):
-        _update(client, name="x")
+        call(client)
     client.api_client.labels_api.partial_update.assert_not_called()
+    client.api_client.labels_api.destroy.assert_not_called()
 
 
 def test_update_label_of_project_reports_shared_tasks():
@@ -182,11 +190,9 @@ def test_update_label_of_task_has_no_shared_tasks():
     assert updated.attributes == ["parked", "color", "size"]
 
 
-@pytest.mark.parametrize("organization", [9, None])
-def test_label_writes_send_no_org_context(organization):
+def test_label_writes_send_no_org_context():
     # the labels endpoints take only the id (an org_id is refused): CVAT finds the org itself
     client = _delete_client(tasks=[_annotated(7)])
-    client.api_client.tasks_api.retrieve.return_value = (Obj(organization=organization), None)
     _update(client, name="auto")
     _, call = _sent(client)
     assert set(call.kwargs) == {"patched_label_request"}
@@ -230,10 +236,19 @@ def _delete_client(label=None, tasks=(), project_owner=ME):
 
 def test_delete_label_of_own_task():
     client = _delete_client(tasks=[_annotated(7, cars=2, people=1, tags=1)])
-    assert delete_label(client, 1, None) == LabelDeletion(
-        label_id=1, name="car", attributes=[], task_id=7, project_id=None, annotations=3, tasks=1
+    deleted = LabelDeletion(
+        label_id=1, name="car", attributes=[], task_id=7, project_id=None, tasks=1
     )
+    assert check_label_delete(client, 1, None) == deleted.model_copy(update={"annotations": 3})
+    client.api_client.labels_api.destroy.assert_not_called()
+    assert delete_label(client, 1, None) == deleted  # the form counted; the delete doesn't again
     client.api_client.labels_api.destroy.assert_called_once_with(1)
+
+
+def test_delete_label_downloads_no_annotations():
+    task = _annotated(7)
+    task.get_annotations = Mock(side_effect=AssertionError("counted again"))
+    delete_label(_delete_client(tasks=[task]), 1, None)
 
 
 def test_delete_label_refuses_foreign_task():
@@ -254,8 +269,8 @@ def test_delete_label_of_project_refuses_foreign_tasks():
 def test_delete_label_of_project_counts_every_task():
     tasks = [_annotated(10, cars=1), _annotated(11, cars=2)]
     client = _delete_client(_label(task_id=None, project_id=4), tasks)
-    deleted = delete_label(client, 1, None)
-    assert (deleted.project_id, deleted.annotations, deleted.tasks) == (4, 3, 2)
+    found = check_label_delete(client, 1, None)
+    assert (found.project_id, found.annotations, found.tasks) == (4, 3, 2)
 
 
 def test_delete_label_attributes_only():
@@ -265,7 +280,8 @@ def test_delete_label_attributes_only():
     sent, _ = _sent(client)
     assert sent["color"] == "#ff0000"
     assert [(a["id"], a["deleted"]) for a in sent["attributes"]] == [(11, True)]
-    assert (deleted.attributes, deleted.annotations) == (["color"], 3)
+    assert deleted.attributes == ["color"]
+    assert check_label_delete(client, 1, ["color"]).annotations == 3
 
 
 @pytest.mark.parametrize(
@@ -276,13 +292,6 @@ def test_delete_label_refuses_bad_attributes(attributes, match):
     with pytest.raises(InvalidArgument, match=match):
         delete_label(client, 1, attributes)
     client.api_client.labels_api.partial_update.assert_not_called()
-    client.api_client.labels_api.destroy.assert_not_called()
-
-
-def test_delete_label_refuses_sublabels():
-    client = _delete_client(_label(has_parent=True), [_annotated(7)])
-    with pytest.raises(InvalidArgument, match="part of a skeleton"):
-        delete_label(client, 1, None)
     client.api_client.labels_api.destroy.assert_not_called()
 
 

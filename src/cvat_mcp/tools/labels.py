@@ -68,7 +68,8 @@ def delete_label(
     every task of the project), or with `attributes` only those attributes and their values,
     only when the user explicitly asks; it can't be undone. Only labels of a task owned by this
     server's CVAT account, or of a project owned by it whose tasks are all its own, can be
-    deleted; others are refused and must be handled in the CVAT UI. Returns how many objects and
-    tags used the label."""
+    deleted; others are refused and must be handled in the CVAT UI. The confirmation form says
+    how many objects and tags use the label; the result names the label, its task or project and
+    the tasks it reached."""
     require_yes(confirmation, f"label {label_id} was not deleted")
     return labels.delete_label(get_client(ctx), label_id, attributes)

@@ -137,8 +137,13 @@ def clamp_limit(limit: int, *, low: int = 1, high: int = 100) -> int:
     return max(low, min(limit, high))
 
 
-def count_objects_by_label(label_ids: Iterable[int], labels: Mapping[int, str]) -> dict[str, int]:
-    counts = Counter(label_ids)
+def label_ids(annotations) -> list[int]:
+    """The label of every object and tag in an annotations download (shapes, tracks, tags)."""
+    return [o.label_id for o in (*annotations.shapes, *annotations.tracks, *annotations.tags)]
+
+
+def count_objects_by_label(ids: Iterable[int], labels: Mapping[int, str]) -> dict[str, int]:
+    counts = Counter(ids)
     return {name: counts.get(label_id, 0) for label_id, name in labels.items()}
 
 
@@ -232,10 +237,7 @@ def get_task_overview(client: Client, task_id: int) -> TaskOverview:
     # polygons); fine for review-sized tasks, upgrade if CVAT adds per-label counts.
     annotations = task.get_annotations()
     label_names = {label.id: label.name for label in labels}
-    objects = count_objects_by_label(
-        [o.label_id for o in (*annotations.shapes, *annotations.tracks, *annotations.tags)],
-        label_names,
-    )
+    objects = count_objects_by_label(label_ids(annotations), label_names)
     return TaskOverview(
         id=task.id,
         name=task.name,
