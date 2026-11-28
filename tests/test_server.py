@@ -495,7 +495,7 @@ async def main():
     hopeless = {  # calls the service refuses anyway: no form for them
         "import_annotations": {"cloud_storage_id": 1, "cloud_path": "a.json", "mode": "replace"},
         "auto_annotate": {"task_id": 7, "mode": "replace", "conf_threshold": 2},
-        # the form's own check reaches CVAT first and fails: no form, the body reports it
+        # the form's own check reaches CVAT first and fails: no form, the resolver reports it
         "delete_project": {"project_id": 4},
     }
     hopeless = {name: args for name, args in hopeless.items() if name in s.REGISTERED_TOOLS}

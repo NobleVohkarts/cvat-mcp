@@ -2,10 +2,11 @@ from typing import Annotated
 
 import anyio
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Resolve
 
 from cvat_mcp.confirm import YES, Answer, ask, asks, require_yes
-from cvat_mcp.errors import InvalidArgument
+from cvat_mcp.errors import explain
 from cvat_mcp.server import get_client, settings, tool
 from cvat_mcp.services import projects
 from cvat_mcp.services.projects import ProjectContents, ProjectDetails, ProjectList, SavedProject
@@ -69,15 +70,25 @@ async def _confirm_delete_project(ctx: Context, project_id: int):
         contents = await anyio.to_thread.run_sync(
             projects.check_project_delete, get_client(ctx), project_id
         )
-    except InvalidArgument:
-        return YES.data  # nothing to confirm: the body refuses with the same check
+    except Exception as exc:
+        # Stop here, explained (resolvers run outside tool_errors): a plain yes would let the
+        # body delete unasked if its own check passes later (a foreign task moved out meanwhile).
+        message = explain(exc)
+        if message is None:
+            raise
+        raise ToolError(message) from exc
     return ask(
         ctx,
         "delete_project",
         arguments,
-        f"Delete project #{project_id} {contents.name!r} with its {contents.task_count} tasks "
-        f"({contents.frame_count} frames) and all their annotations? This can't be undone.",
+        f"Delete project #{project_id} {contents.name!r} with its "
+        f"{_count(contents.task_count, 'task')} ({_count(contents.frame_count, 'frame')}) and "
+        "all their annotations? This can't be undone.",
     )
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 @tool(write=True, destructive_hint=True, idempotent_hint=True)
