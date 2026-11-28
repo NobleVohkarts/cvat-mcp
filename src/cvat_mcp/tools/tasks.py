@@ -31,7 +31,8 @@ def get_task_overview(ctx: Context, task_id: int) -> TaskOverview:
     """Use after list_tasks to understand one task: labels, jobs with their frame ranges, stage,
     state and assignee, and object counts per label. Needed before reviewing frames or creating
     issues: an issue goes to the job of type "annotation" whose frame range contains the frame
-    (ground-truth and consensus jobs can overlap those ranges)."""
+    (ground-truth and consensus jobs can overlap those ranges). update_label and delete_label
+    take the label ids."""
     return tasks.get_task_overview(get_client(ctx), task_id)
 
 

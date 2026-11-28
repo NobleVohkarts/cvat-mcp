@@ -42,7 +42,9 @@ class LabelSpec(BaseModel):
 
     name: str
     type: LabelType = Field("any", description="the kind of object the label may be used for")
-    color: str | None = Field(None, pattern=COLOR, description="#rrggbb; CVAT picks one if left out")
+    color: str | None = Field(
+        None, pattern=COLOR, description="#rrggbb; CVAT picks one if left out"
+    )
     attributes: list[AttributeSpec] = []
 
 
