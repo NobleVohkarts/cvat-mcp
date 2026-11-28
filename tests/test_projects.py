@@ -1,12 +1,15 @@
+import re
 from unittest.mock import Mock
 
 import pytest
+from cvat_sdk.api_client.exceptions import ApiException
 from fakes import LABELS, Obj
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit
 from mcp_types import ClientCapabilities, ElicitationCapability, FormElicitationCapability
 
 from cvat_mcp.confirm import YES
-from cvat_mcp.errors import InvalidArgument
+from cvat_mcp.errors import InvalidArgument, explain
 from cvat_mcp.services.projects import (
     ProjectContents,
     ProjectList,
@@ -290,10 +293,32 @@ async def test_confirm_delete_project_asks_with_counts(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_confirm_delete_project_skips_form_when_refused(monkeypatch):
-    client, _ = _delete_client(tasks=[_task(11, "anna")])
+async def test_confirm_delete_project_refusal_stops_the_call(monkeypatch):
+    # a plain yes here would let the body delete unasked if the foreign task left meanwhile
+    client, project = _delete_client(tasks=[_task(11, "anna")])
     monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
-    assert await tools._confirm_delete_project(FORM_CTX, 4) == YES.data
+    with pytest.raises(ToolError, match=r"task #11 \(anna\)"):
+        await tools._confirm_delete_project(FORM_CTX, 4)
+    project.remove.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_confirm_delete_project_explains_cvat_errors(monkeypatch):
+    client = Obj(projects=Obj(retrieve=Mock(side_effect=ApiException(status=404))))
+    monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
+    with pytest.raises(ToolError, match=re.escape(explain(ApiException(status=404)))):
+        await tools._confirm_delete_project(FORM_CTX, 4)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tasks, frames, counts", [(1, 1, "1 task (1 frame)"), (0, 0, "0 tasks (0 frames)")]
+)
+async def test_confirm_delete_project_counts_read_right(monkeypatch, tasks, frames, counts):
+    client, _ = _delete_client(tasks=[_task(11, size=frames)][:tasks])
+    monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
+    question = await tools._confirm_delete_project(FORM_CTX, 4)
+    assert f"with its {counts} and" in question.message
 
 
 @pytest.mark.anyio
