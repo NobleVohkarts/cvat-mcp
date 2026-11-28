@@ -139,6 +139,30 @@ def test_update_label_adds_and_changes_attributes():
         ),
         ({"change_attributes": [AttributeChange(name="color", default_value="pink")]}, "'color'"),
         ({"change_attributes": [AttributeChange(name="color")]}, "nothing to change"),
+        (
+            {
+                "change_attributes": [
+                    AttributeChange(name="color", new_name="paint"),
+                    AttributeChange(name="color", add_values=["green"]),
+                ]
+            },
+            "'color' is listed twice",
+        ),
+        (
+            {
+                "change_attributes": [
+                    AttributeChange(name="parked", new_name="x"),
+                    AttributeChange(name="color", new_name="x"),
+                ]
+            },
+            "'x'",
+        ),
+        ({"change_attributes": [AttributeChange(name="color", new_name=" ")]}, "empty"),
+        ({"change_attributes": [AttributeChange(name="color", add_values=["red"])]}, "'red'"),
+        (
+            {"change_attributes": [AttributeChange(name="color", add_values=["green", "green"])]},
+            "'green'",
+        ),
         ({"add_attributes": [AttributeSpec(name="color", input_type="text")]}, "already has"),
         (
             {
@@ -210,13 +234,19 @@ def test_update_label_refuses_type_for_skeleton():
 ME = Obj(id=1, username="me")
 
 
-def _annotated(task_id, owner=ME, cars=1, people=0, tags=0):
-    """A task proxy whose annotations hold `cars` car shapes, `tags` car tags, `people` others."""
+def _annotated(task_id, owner=ME, cars=1, people=0, tags=0, gt_cars=0):
+    """A task proxy whose annotations hold `cars` car shapes, `tags` car tags, `people` others;
+    its ground-truth job (kept apart from the task's annotations) holds `gt_cars` car shapes."""
     shapes = [Obj(label_id=1)] * cars + [Obj(label_id=2)] * people
+    gt = Obj(
+        type="ground_truth",
+        get_annotations=lambda: Obj(shapes=[Obj(label_id=1)] * gt_cars, tracks=[], tags=[]),
+    )
     return Obj(
         id=task_id,
         owner=owner,
         get_annotations=lambda: Obj(shapes=shapes, tracks=[], tags=[Obj(label_id=1)] * tags),
+        get_jobs=lambda: [Obj(type="annotation"), gt] if gt_cars else [Obj(type="annotation")],
     )
 
 
@@ -264,6 +294,22 @@ def test_delete_label_of_project_refuses_foreign_tasks():
     with pytest.raises(InvalidArgument, match=r"task #11 \(anna\);.*labels can be deleted here"):
         delete_label(client, 1, None)
     client.api_client.labels_api.destroy.assert_not_called()
+
+
+def test_delete_label_counts_ground_truth_too():
+    # deleting the label takes the GT job's objects too; task annotations leave them out
+    client = _delete_client(tasks=[_annotated(7, cars=2, gt_cars=5)])
+    assert check_label_delete(client, 1, None).annotations == 7
+
+
+@pytest.mark.parametrize(
+    "call", [lambda c: _update(c, name="x"), lambda c: delete_label(c, 1, None)]
+)
+def test_label_tools_refuse_a_label_without_owner(call):
+    client = _delete_client(_label(task_id=None, project_id=None), [_annotated(7)])
+    with pytest.raises(InvalidArgument, match="neither a task nor a project"):
+        call(client)
+    client.tasks.retrieve.assert_not_called()
 
 
 def test_delete_label_of_project_counts_every_task():
