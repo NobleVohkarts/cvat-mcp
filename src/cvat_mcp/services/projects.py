@@ -146,10 +146,10 @@ class ProjectContents(BaseModel):
 NAMED_FOREIGN = 5  # foreign tasks a delete refusal names; the rest are counted
 
 
-def _checked(client: Client, project_id: int):
-    """The project and what deleting it would remove; refuses unless this server's user owns
-    the project and every task in it (CVAT deletes the tasks with the project, whoever owns
-    them)."""
+def owned_project(client: Client, project_id: int, what: str):
+    """The project proxy and all its tasks; refuses unless this server's user owns the project
+    and every task in it, since deleting the project or its labels reaches every task, whoever
+    owns it. `what` names what may be deleted, for the refusal."""
     project = client.projects.retrieve(project_id)
     me = require_own(client, project, f"project #{project_id}")
     tasks = project.get_tasks()  # every page, in the project's org
@@ -162,9 +162,16 @@ def _checked(client: Client, project_id: int):
         if len(foreign) > NAMED_FOREIGN:
             named += f" and {len(foreign) - NAMED_FOREIGN} more"
         raise InvalidArgument(
-            f"project #{project_id} has tasks owned by others: {named}; only a project whose "
-            "tasks are all this server's user's can be deleted here, the rest in the CVAT UI"
+            f"project #{project_id} has tasks owned by others: {named}; {what} can be deleted "
+            "here only when all the project's tasks are this server's user's, the rest in the "
+            "CVAT UI"
         )
+    return project, tasks
+
+
+def _checked(client: Client, project_id: int):
+    """The project and what deleting it would remove (CVAT deletes its tasks with it)."""
+    project, tasks = owned_project(client, project_id, "a project")
     return project, ProjectContents(
         project_id=project_id,
         name=project.name,
