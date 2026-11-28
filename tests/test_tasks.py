@@ -45,6 +45,7 @@ def test_overview_uses_task_project_name_and_counts_tags():
     assert overview.project_name == "Traffic"
     assert overview.objects_per_label == {"car": 3, "person": 0}
     assert overview.total_objects == 3
+    assert [l.color for l in overview.labels] == ["#ff0000", "#00ff00"]
 
 
 def _job(job_id, assignee, issues, start=0, stop=9):
