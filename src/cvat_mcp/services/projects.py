@@ -2,8 +2,15 @@ from cvat_sdk import Client, models
 from pydantic import BaseModel
 
 from cvat_mcp.errors import InvalidArgument
-from cvat_mcp.services.task_edits import LabelSpec, label_requests
-from cvat_mcp.services.tasks import LabelInfo, TaskSummary, clamp_limit, label_infos, task_summary
+from cvat_mcp.services.task_edits import LabelSpec, check_name, label_requests
+from cvat_mcp.services.tasks import (
+    LabelInfo,
+    TaskSummary,
+    clamp_limit,
+    label_infos,
+    org_context,
+    task_summary,
+)
 from cvat_mcp.services.users import is_own, require_own, user_id
 
 PROJECT_TASKS = 50  # tasks get_project lists; task_count tells how many there are
@@ -11,11 +18,6 @@ PROJECT_TASKS = 50  # tasks get_project lists; task_count tells how many there a
 
 def project_url(base_url: str, project_id: int) -> str:
     return f"{base_url.rstrip('/')}/projects/{project_id}"
-
-
-def _org(project) -> dict:
-    """The project's org context: without it a user who isn't a superuser lists no org tasks."""
-    return {"org_id": project.organization} if project.organization is not None else {}
 
 
 class ProjectSummary(BaseModel):
@@ -62,15 +64,15 @@ def list_projects(client: Client, base_url: str, search: str | None, limit: int)
 
 
 def get_project(client: Client, base_url: str, project_id: int) -> ProjectDetails:
-    project, _ = client.api_client.projects_api.retrieve(project_id)
-    labels = client.projects.retrieve(project_id).get_labels()
+    project = client.projects.retrieve(project_id)
+    # without the org context a user who isn't a superuser lists none of an org project's tasks
     page, _ = client.api_client.tasks_api.list(
-        project_id=project_id, page_size=PROJECT_TASKS, sort="-id", **_org(project)
+        project_id=project_id, page_size=PROJECT_TASKS, sort="-id", **org_context(project)
     )
     return ProjectDetails(
         **_summary(project, base_url),
         dimension=project.dimension,
-        labels=label_infos(labels),
+        labels=label_infos(project.get_labels()),
         tasks=[task_summary(t) for t in page.results],
     )
 
@@ -93,11 +95,6 @@ def _saved(project, base_url: str) -> SavedProject:
     )
 
 
-def _check_name(name: str | None) -> None:
-    if name is not None and not name.strip():
-        raise InvalidArgument("the project name must not be empty")
-
-
 def create_project(
     client: Client,
     base_url: str,
@@ -106,7 +103,7 @@ def create_project(
     assignee: str | None,
 ) -> SavedProject:
     """A project in the personal workspace (no org context), with or without labels."""
-    _check_name(name)
+    check_name(name, "project")
     spec: dict = {"name": name}
     if labels is not None:
         spec["labels"] = label_requests(labels)  # checks that need no requests first
@@ -125,7 +122,7 @@ def update_project(  # pylint: disable=too-many-arguments,too-many-positional-ar
 ) -> SavedProject:
     if name is None and assignee is None and not add_labels:
         raise InvalidArgument("nothing to change: pass name, assignee or add_labels")
-    _check_name(name)
+    check_name(name, "project")
     changes: dict = {"name": name} if name is not None else {}
     if add_labels:
         # Labels are only added: removing one deletes its annotations in every task.
@@ -149,24 +146,13 @@ class ProjectContents(BaseModel):
 NAMED_FOREIGN = 5  # foreign tasks a delete refusal names; the rest are counted
 
 
-def _all_tasks(client: Client, project) -> list:
-    tasks, page = [], 1
-    while True:
-        listed, _ = client.api_client.tasks_api.list(
-            project_id=project.id, page=page, page_size=100, **_org(project)
-        )
-        tasks += listed.results
-        if not listed.next:
-            return tasks
-        page += 1
-
-
-def check_project_delete(client: Client, project_id: int) -> ProjectContents:
-    """What deleting the project would remove; refuses unless this server's user owns the
-    project and every task in it (CVAT deletes the tasks with the project, whoever owns them)."""
-    project, _ = client.api_client.projects_api.retrieve(project_id)
+def _checked(client: Client, project_id: int):
+    """The project and what deleting it would remove; refuses unless this server's user owns
+    the project and every task in it (CVAT deletes the tasks with the project, whoever owns
+    them)."""
+    project = client.projects.retrieve(project_id)
     me = require_own(client, project, f"project #{project_id}")
-    tasks = _all_tasks(client, project)
+    tasks = project.get_tasks()  # every page, in the project's org
     foreign = [t for t in tasks if not is_own(t, me.id)]
     if foreign:
         named = ", ".join(
@@ -179,7 +165,7 @@ def check_project_delete(client: Client, project_id: int) -> ProjectContents:
             f"project #{project_id} has tasks owned by others: {named}; only a project whose "
             "tasks are all this server's user's can be deleted here, the rest in the CVAT UI"
         )
-    return ProjectContents(
+    return project, ProjectContents(
         project_id=project_id,
         name=project.name,
         task_count=len(tasks),
@@ -187,8 +173,12 @@ def check_project_delete(client: Client, project_id: int) -> ProjectContents:
     )
 
 
+def check_project_delete(client: Client, project_id: int) -> ProjectContents:
+    return _checked(client, project_id)[1]
+
+
 def delete_project(client: Client, project_id: int) -> ProjectContents:
     """Delete a project with all its tasks, only if this server's user owns all of it."""
-    contents = check_project_delete(client, project_id)
-    client.projects.retrieve(project_id).remove()
+    project, contents = _checked(client, project_id)
+    project.remove()
     return contents

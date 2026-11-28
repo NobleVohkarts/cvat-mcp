@@ -65,14 +65,18 @@ def ask(
 ) -> Elicit[Confirm] | Confirm:
     """A resolver's answer: the question, or a yes without asking (the SDK wraps a plain value
     as accepted). An unknown tool name raises: a typo must not switch the form off."""
+    return Elicit(message, Confirm) if asks(ctx, tool, arguments) else YES.data
+
+
+def asks(ctx: Context, tool: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether ask() would show the form: a resolver checks it before costly work for the
+    question's text."""
     if not RISKY[tool](arguments):
-        return YES.data
+        return False
     # A 2026-07-28 retry carries the answer: the SDK reads it only if the question is asked again,
     # so a retry must never skip it (e.g. a retry whose capabilities went missing).
     retry = ctx.input_responses is not None or ctx.request_state is not None
-    if not retry and not can_show_form(ctx.client_capabilities):
-        return YES.data
-    return Elicit(message, Confirm)
+    return retry or can_show_form(ctx.client_capabilities)
 
 
 def answered_yes(responses: Mapping[str, Any] | None) -> bool:

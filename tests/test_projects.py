@@ -24,17 +24,20 @@ from cvat_mcp.tools import projects as tools
 URL = "http://cvat"
 
 
-def _project(project_id=4, name="Street", owner="me", assignee=None, organization=None, **kw):
+def _project(project_id=4, name="Street", owner="me", assignee=None, organization=None, tasks=()):
+    """A project as the list endpoint and the SDK proxy show it (the proxy pages its tasks)."""
     return Obj(
         id=project_id,
         name=name,
         owner=Obj(id=1, username=owner) if owner else None,
         assignee=Obj(username=assignee) if assignee else None,
         status="annotation",
-        tasks=Obj(count=kw.pop("task_count", 3)),
+        tasks=Obj(count=3),
         dimension="2d",
         organization=organization,
-        **kw,
+        get_labels=lambda: list(LABELS),
+        get_tasks=lambda: list(tasks),
+        remove=Mock(),
     )
 
 
@@ -55,11 +58,8 @@ def _client(projects=(), project=None, tasks=(), total=None):
     tasks_listed = Mock(return_value=(Obj(count=len(tasks), results=list(tasks)), None))
     project = project or _project()
     return Obj(
-        api_client=Obj(
-            projects_api=Obj(list=listed, retrieve=Mock(return_value=(project, None))),
-            tasks_api=Obj(list=tasks_listed),
-        ),
-        projects=Obj(retrieve=lambda _id: Obj(id=project.id, get_labels=lambda: list(LABELS))),
+        api_client=Obj(projects_api=Obj(list=listed), tasks_api=Obj(list=tasks_listed)),
+        projects=Obj(retrieve=Mock(return_value=project)),
     )
 
 
@@ -223,35 +223,22 @@ def test_update_project_adds_labels():
     assert saved.labels == ["car", "person"]  # what CVAT kept: the fake keeps its own labels
 
 
-def _delete_client(project=None, pages=((),)):
-    """pages: the task pages CVAT returns, in order (each but the last has a next page)."""
-    project = project or _project()
-    listed = Mock(
-        side_effect=[
-            (Obj(count=0, results=list(p), next="more" if i < len(pages) - 1 else None), None)
-            for i, p in enumerate(pages)
-        ]
-    )
-    removable = Obj(remove=Mock())
+def _delete_client(project=None, tasks=()):
+    project = project or _project(tasks=tasks)
     client = Obj(
-        api_client=Obj(
-            projects_api=Obj(retrieve=Mock(return_value=(project, None))),
-            tasks_api=Obj(list=listed),
-        ),
-        projects=Obj(retrieve=Mock(return_value=removable)),
+        projects=Obj(retrieve=Mock(return_value=project)),
         users=Obj(retrieve_current_user=Mock(return_value=Obj(id=1, username="me"))),
     )
-    return client, removable
+    return client, project
 
 
 def test_delete_project_removes_own_project():
-    client, removable = _delete_client(pages=[[_task(11, size=3)], [_task(12, size=5)]])
+    client, project = _delete_client(tasks=[_task(11, size=3), _task(12, size=5)])
     assert delete_project(client, 4) == ProjectContents(
         project_id=4, name="Street", task_count=2, frame_count=8
     )
-    removable.remove.assert_called_once()
-    pages = [c.kwargs["page"] for c in client.api_client.tasks_api.list.call_args_list]
-    assert pages == [1, 2]
+    project.remove.assert_called_once()
+    client.projects.retrieve.assert_called_once()  # one fetch for the check and the delete
     client.users.retrieve_current_user.assert_called_once()
 
 
@@ -260,22 +247,22 @@ def test_delete_project_refuses_foreign_project(owner, match):
     project = _project(owner=owner)
     if owner:
         project.owner = Obj(id=2, username=owner)
-    client, removable = _delete_client(project)
+    client, _ = _delete_client(project)
     with pytest.raises(InvalidArgument, match=match):
         delete_project(client, 4)
-    removable.remove.assert_not_called()
+    project.remove.assert_not_called()
 
 
 def test_delete_project_refuses_foreign_tasks():
-    client, removable = _delete_client(pages=[[_task(10), _task(11, "anna"), _task(12, "bob")]])
+    client, project = _delete_client(tasks=[_task(10), _task(11, "anna"), _task(12, "bob")])
     with pytest.raises(InvalidArgument, match=r"task #11 \(anna\), task #12 \(bob\);"):
         delete_project(client, 4)
-    removable.remove.assert_not_called()
+    project.remove.assert_not_called()
 
 
 def test_delete_project_names_five_foreign_tasks_and_counts_the_rest():
     tasks = [_task(20 + i, f"u{i}") for i in range(7)] + [_task(30, None)]
-    client, _ = _delete_client(pages=[tasks])
+    client, _ = _delete_client(tasks=tasks)
     with pytest.raises(InvalidArgument, match=r"task #24 \(u4\) and 3 more;") as raised:
         delete_project(client, 4)
     assert "#25" not in str(raised.value)
@@ -292,7 +279,7 @@ FORM_CTX = Obj(
 
 @pytest.mark.anyio
 async def test_confirm_delete_project_asks_with_counts(monkeypatch):
-    client, _ = _delete_client(pages=[[_task(11, size=3), _task(12, size=5)]])
+    client, _ = _delete_client(tasks=[_task(11, size=3), _task(12, size=5)])
     monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
     question = await tools._confirm_delete_project(FORM_CTX, 4)
     assert isinstance(question, Elicit)
@@ -304,17 +291,15 @@ async def test_confirm_delete_project_asks_with_counts(monkeypatch):
 
 @pytest.mark.anyio
 async def test_confirm_delete_project_skips_form_when_refused(monkeypatch):
-    client, _ = _delete_client(pages=[[_task(11, "anna")]])
+    client, _ = _delete_client(tasks=[_task(11, "anna")])
     monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
     assert await tools._confirm_delete_project(FORM_CTX, 4) == YES.data
 
 
-def test_delete_project_checks_tasks_in_its_org():
-    client, _ = _delete_client(_project(organization=9))
-    delete_project(client, 4)
-    assert client.api_client.tasks_api.list.call_args.kwargs == {
-        "project_id": 4,
-        "page": 1,
-        "page_size": 100,
-        "org_id": 9,
-    }
+@pytest.mark.anyio
+async def test_confirm_delete_project_without_form_sends_no_requests(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
+    no_form = Obj(client_capabilities=None, input_responses=None, request_state=None)
+    assert await tools._confirm_delete_project(no_form, 4) == YES.data
+    assert client.mock_calls == []
