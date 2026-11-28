@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.task_edits import LabelSpec, label_requests
 from cvat_mcp.services.tasks import LabelInfo, TaskSummary, clamp_limit, label_infos, task_summary
-from cvat_mcp.services.users import user_id
+from cvat_mcp.services.users import is_own, require_own, user_id
 
 PROJECT_TASKS = 50  # tasks get_project lists; task_count tells how many there are
 
@@ -137,3 +137,58 @@ def update_project(  # pylint: disable=too-many-arguments,too-many-positional-ar
         changes["assignee_id"] = user_id(client, assignee)
     project.update(models.PatchedProjectWriteRequest(**changes))
     return _saved(project, base_url)
+
+
+class ProjectContents(BaseModel):
+    project_id: int
+    name: str
+    task_count: int
+    frame_count: int
+
+
+NAMED_FOREIGN = 5  # foreign tasks a delete refusal names; the rest are counted
+
+
+def _all_tasks(client: Client, project) -> list:
+    tasks, page = [], 1
+    while True:
+        listed, _ = client.api_client.tasks_api.list(
+            project_id=project.id, page=page, page_size=100, **_org(project)
+        )
+        tasks += listed.results
+        if not listed.next:
+            return tasks
+        page += 1
+
+
+def check_project_delete(client: Client, project_id: int) -> ProjectContents:
+    """What deleting the project would remove; refuses unless this server's user owns the
+    project and every task in it (CVAT deletes the tasks with the project, whoever owns them)."""
+    project, _ = client.api_client.projects_api.retrieve(project_id)
+    me = require_own(client, project, f"project #{project_id}")
+    tasks = _all_tasks(client, project)
+    foreign = [t for t in tasks if not is_own(t, me.id)]
+    if foreign:
+        named = ", ".join(
+            f"task #{t.id} ({t.owner.username if t.owner else 'a deleted user'})"
+            for t in foreign[:NAMED_FOREIGN]
+        )
+        if len(foreign) > NAMED_FOREIGN:
+            named += f" and {len(foreign) - NAMED_FOREIGN} more"
+        raise InvalidArgument(
+            f"project #{project_id} has tasks owned by others: {named}; only a project whose "
+            "tasks are all this server's user's can be deleted here, the rest in the CVAT UI"
+        )
+    return ProjectContents(
+        project_id=project_id,
+        name=project.name,
+        task_count=len(tasks),
+        frame_count=sum(t.size or 0 for t in tasks),
+    )
+
+
+def delete_project(client: Client, project_id: int) -> ProjectContents:
+    """Delete a project with all its tasks, only if this server's user owns all of it."""
+    contents = check_project_delete(client, project_id)
+    client.projects.retrieve(project_id).remove()
+    return contents
