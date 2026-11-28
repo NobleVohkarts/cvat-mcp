@@ -1,8 +1,14 @@
-from mcp.server.mcpserver import Context
+from typing import Annotated
 
+import anyio
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.resolve import Resolve
+
+from cvat_mcp.confirm import YES, Answer, ask, require_yes
+from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.server import get_client, settings, tool
 from cvat_mcp.services import projects
-from cvat_mcp.services.projects import ProjectDetails, ProjectList, SavedProject
+from cvat_mcp.services.projects import ProjectContents, ProjectDetails, ProjectList, SavedProject
 from cvat_mcp.services.task_edits import LabelSpec
 
 
@@ -53,3 +59,33 @@ def update_project(
     return projects.update_project(
         get_client(ctx), settings.url, project_id, name, assignee, add_labels
     )
+
+
+async def _confirm_delete_project(ctx: Context, project_id: int):
+    try:
+        contents = await anyio.to_thread.run_sync(
+            projects.check_project_delete, get_client(ctx), project_id
+        )
+    except InvalidArgument:
+        return YES.data  # nothing to confirm: the body refuses with the same check
+    return ask(
+        ctx,
+        "delete_project",
+        {"project_id": project_id},
+        f"Delete project #{project_id} {contents.name!r} with its {contents.task_count} tasks "
+        f"({contents.frame_count} frames) and all their annotations? This can't be undone.",
+    )
+
+
+@tool(write=True, destructive_hint=True, idempotent_hint=True)
+def delete_project(
+    ctx: Context,
+    project_id: int,
+    confirmation: Annotated[Answer, Resolve(_confirm_delete_project)] = YES,
+) -> ProjectContents:
+    """Use to delete a project, only when the user explicitly asks: removes it with all its
+    tasks, jobs, annotations and issues, which can't be undone. Only a project owned by this
+    server's CVAT account whose tasks are all its own can be deleted; others are refused and must
+    be handled in the CVAT UI. Returns how many tasks and frames went with it."""
+    require_yes(confirmation, f"project {project_id} was not deleted")
+    return projects.delete_project(get_client(ctx), project_id)

@@ -37,6 +37,7 @@ def _overwrite(arguments: Mapping[str, Any]) -> bool:
 
 RISKY: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     "delete_task": _always,
+    "delete_project": _always,
     "delete_gt_job": _always,
     "delete_cloud_storage": _always,
     "import_annotations": _replace,

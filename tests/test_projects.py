@@ -2,7 +2,10 @@ from unittest.mock import Mock
 
 import pytest
 from fakes import LABELS, Obj
+from mcp.server.mcpserver.resolve import Elicit
+from mcp_types import ClientCapabilities, ElicitationCapability, FormElicitationCapability
 
+from cvat_mcp.confirm import YES
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.projects import (
     ProjectContents,
@@ -16,6 +19,7 @@ from cvat_mcp.services.projects import (
     update_project,
 )
 from cvat_mcp.services.task_edits import LabelSpec
+from cvat_mcp.tools import projects as tools
 
 URL = "http://cvat"
 
@@ -105,7 +109,10 @@ def test_get_project_details():
         3,
     )
     assert details.url == "http://cvat/projects/4"
-    assert [(l.name, l.color) for l in details.labels] == [("car", "#ff0000"), ("person", "#00ff00")]
+    assert [(l.name, l.color) for l in details.labels] == [
+        ("car", "#ff0000"),
+        ("person", "#00ff00"),
+    ]
     assert [t.id for t in details.tasks] == [11, 12]
     assert details.tasks[0].frame_count == 3
 
@@ -272,6 +279,34 @@ def test_delete_project_names_five_foreign_tasks_and_counts_the_rest():
     with pytest.raises(InvalidArgument, match=r"task #24 \(u4\) and 3 more;") as raised:
         delete_project(client, 4)
     assert "#25" not in str(raised.value)
+
+
+FORM_CTX = Obj(
+    client_capabilities=ClientCapabilities(
+        elicitation=ElicitationCapability(form=FormElicitationCapability())
+    ),
+    input_responses=None,
+    request_state=None,
+)
+
+
+@pytest.mark.anyio
+async def test_confirm_delete_project_asks_with_counts(monkeypatch):
+    client, _ = _delete_client(pages=[[_task(11, size=3), _task(12, size=5)]])
+    monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
+    question = await tools._confirm_delete_project(FORM_CTX, 4)
+    assert isinstance(question, Elicit)
+    assert question.message == (
+        "Delete project #4 'Street' with its 2 tasks (8 frames) and all their annotations? "
+        "This can't be undone."
+    )
+
+
+@pytest.mark.anyio
+async def test_confirm_delete_project_skips_form_when_refused(monkeypatch):
+    client, _ = _delete_client(pages=[[_task(11, "anna")]])
+    monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
+    assert await tools._confirm_delete_project(FORM_CTX, 4) == YES.data
 
 
 def test_delete_project_checks_tasks_in_its_org():
