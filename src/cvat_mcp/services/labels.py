@@ -7,7 +7,6 @@ from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.annotation_edits import check_value
 from cvat_mcp.services.projects import owned_project
 from cvat_mcp.services.task_edits import AttributeSpec, LabelType, attribute_request, check_name
-from cvat_mcp.services.tasks import org_context
 from cvat_mcp.services.users import require_own
 
 APPENDABLE = ("select", "radio")  # CVAT lets only these gain values; number ranges never change
@@ -25,7 +24,8 @@ class AttributeChange(BaseModel):
 class LabelOwner(NamedTuple):
     label: models.Label
     owner: object  # the raw task or project: organization, owner, tasks.count
-    is_project: bool
+    task_id: int | None
+    project_id: int | None  # set for a project's label (also reached through one of its tasks)
 
 
 def label_owner(client: Client, label_id: int) -> LabelOwner:
@@ -36,11 +36,13 @@ def label_owner(client: Client, label_id: int) -> LabelOwner:
         raise InvalidArgument(
             f"label {label_id} is part of a skeleton; edit or delete the skeleton in the CVAT UI"
         )
-    if label.project_id is not None:
-        owner, _ = client.api_client.projects_api.retrieve(label.project_id)
+    # CVAT leaves out the id that doesn't apply instead of sending null
+    task_id, project_id = getattr(label, "task_id", None), getattr(label, "project_id", None)
+    if project_id is not None:
+        owner, _ = client.api_client.projects_api.retrieve(project_id)
     else:
-        owner, _ = client.api_client.tasks_api.retrieve(label.task_id)
-    return LabelOwner(label, owner, label.project_id is not None)
+        owner, _ = client.api_client.tasks_api.retrieve(task_id)
+    return LabelOwner(label, owner, task_id, project_id)
 
 
 class UpdatedLabel(BaseModel):
@@ -107,7 +109,7 @@ def update_label(  # pylint: disable=too-many-arguments,too-many-positional-argu
         if change.new_name is None and not change.add_values and change.default_value is None:
             raise InvalidArgument(f"nothing to change for attribute {change.name!r}")
 
-    label, owner, is_project = label_owner(client, label_id)
+    label, owner, task_id, project_id = label_owner(client, label_id)
     if type_ is not None and str(label.type) == "skeleton":
         raise InvalidArgument(f"label {label.name!r} is a skeleton; its type can't change")
     existing = {a.name for a in label.attributes}
@@ -127,7 +129,6 @@ def update_label(  # pylint: disable=too-many-arguments,too-many-positional-argu
     updated, _ = client.api_client.labels_api.partial_update(
         label_id,
         patched_label_request=models.PatchedLabelRequest(**request),
-        **org_context(owner),
     )
     return UpdatedLabel(
         label_id=updated.id,
@@ -135,9 +136,9 @@ def update_label(  # pylint: disable=too-many-arguments,too-many-positional-argu
         color=updated.color,
         type=str(updated.type),
         attributes=[a.name for a in updated.attributes],
-        task_id=updated.task_id,
-        project_id=updated.project_id,
-        shared_with_tasks=owner.tasks.count if is_project else None,
+        task_id=task_id,
+        project_id=project_id,
+        shared_with_tasks=owner.tasks.count if project_id is not None else None,
     )
 
 
@@ -156,7 +157,7 @@ def _checked_label(client: Client, label_id: int, attributes: list[str] | None):
         raise InvalidArgument(
             "pass at least one attribute, or leave attributes out to delete the label"
         )
-    label, owner, is_project = label_owner(client, label_id)
+    label, owner, task_id, project_id = label_owner(client, label_id)
     names = [a.name for a in label.attributes]
     unknown = [a for a in attributes or [] if a not in names]
     if unknown:
@@ -164,11 +165,11 @@ def _checked_label(client: Client, label_id: int, attributes: list[str] | None):
             f"label {label.name!r} has no attribute {unknown[0]!r}; its attributes: "
             + ", ".join(names)
         )
-    if is_project:
-        _, tasks = owned_project(client, label.project_id, "a project's labels")
+    if project_id is not None:
+        _, tasks = owned_project(client, project_id, "a project's labels")
     else:
-        task = client.tasks.retrieve(label.task_id)
-        require_own(client, task, f"task #{label.task_id}")
+        task = client.tasks.retrieve(task_id)
+        require_own(client, task, f"task #{task_id}")
         tasks = [task]
     # shortcut: downloads every task's annotations to count them; upgrade if CVAT adds
     # per-label counts.
@@ -183,8 +184,8 @@ def _checked_label(client: Client, label_id: int, attributes: list[str] | None):
             label_id=label.id,
             name=label.name,
             attributes=[a for a in names if a in (attributes or [])],
-            task_id=label.task_id,
-            project_id=label.project_id,
+            task_id=task_id,
+            project_id=project_id,
             annotations=used,
             tasks=len(tasks),
         ),
@@ -200,10 +201,10 @@ def check_label_delete(
 
 
 def delete_label(client: Client, label_id: int, attributes: list[str] | None) -> LabelDeletion:
-    label, owner, deletion = _checked_label(client, label_id, attributes)
-    labels_api, org = client.api_client.labels_api, org_context(owner)
+    label, _, deletion = _checked_label(client, label_id, attributes)
+    labels_api = client.api_client.labels_api  # by id only: CVAT finds the org from the label
     if not attributes:
-        labels_api.destroy(label_id, **org)
+        labels_api.destroy(label_id)
         return deletion
     gone = [
         models.AttributeRequest(
@@ -221,6 +222,5 @@ def delete_label(client: Client, label_id: int, attributes: list[str] | None) ->
         label_id,
         # CVAT recolors a label PATCHed without its color
         patched_label_request=models.PatchedLabelRequest(color=label.color, attributes=gone),
-        **org,
     )
     return deletion

@@ -27,14 +27,15 @@ def _attr(attr_id, name, kind, values, default):
 def _label(
     task_id=7, project_id=None, has_parent=False, type="rectangle"
 ):  # pylint: disable=redefined-builtin
+    # CVAT leaves out the owner id that doesn't apply (no task_id on a project's label)
+    owner = {k: v for k, v in {"task_id": task_id, "project_id": project_id}.items() if v}
     return Obj(
         id=1,
         name="car",
         color="#ff0000",
         type=type,
         has_parent=has_parent,
-        task_id=task_id,
-        project_id=project_id,
+        **owner,
         attributes=[
             _attr(10, "parked", "checkbox", ["false"], "false"),
             _attr(11, "color", "select", ["red", "blue"], "red"),
@@ -45,7 +46,9 @@ def _label(
 
 def _client(label=None, organization=None):
     label = label or _label()
-    owner = Obj(id=4 if label.project_id else 7, organization=organization, tasks=Obj(count=3))
+    owner = Obj(
+        id=4 if hasattr(label, "project_id") else 7, organization=organization, tasks=Obj(count=3)
+    )
     return Obj(
         api_client=Obj(
             labels_api=Obj(
@@ -179,12 +182,16 @@ def test_update_label_of_task_has_no_shared_tasks():
     assert updated.attributes == ["parked", "color", "size"]
 
 
-@pytest.mark.parametrize("organization, org", [(9, {"org_id": 9}), (None, {})])
-def test_update_label_sends_owner_org(organization, org):
-    client = _client(organization=organization)
+@pytest.mark.parametrize("organization", [9, None])
+def test_label_writes_send_no_org_context(organization):
+    # the labels endpoints take only the id (an org_id is refused): CVAT finds the org itself
+    client = _delete_client(tasks=[_annotated(7)])
+    client.api_client.tasks_api.retrieve.return_value = (Obj(organization=organization), None)
     _update(client, name="auto")
     _, call = _sent(client)
-    assert {k: v for k, v in call.kwargs.items() if k != "patched_label_request"} == org
+    assert set(call.kwargs) == {"patched_label_request"}
+    delete_label(client, 1, None)
+    client.api_client.labels_api.destroy.assert_called_once_with(1)
 
 
 def test_update_label_refuses_type_for_skeleton():
