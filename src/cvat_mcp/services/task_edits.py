@@ -33,17 +33,20 @@ class AttributeSpec(BaseModel):
     mutable: bool = Field(False, description="may change between frames of a track")
 
 
+LabelType = Literal["any", "rectangle", "polygon", "polyline", "points", "tag"]
+COLOR = r"^#[0-9a-fA-F]{6}$"
+
+
 class LabelSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    type: Literal["any", "rectangle", "polygon", "polyline", "points", "tag"] = Field(
-        "any", description="the kind of object the label may be used for"
-    )
+    type: LabelType = Field("any", description="the kind of object the label may be used for")
+    color: str | None = Field(None, pattern=COLOR, description="#rrggbb; CVAT picks one if left out")
     attributes: list[AttributeSpec] = []
 
 
-def _attribute_request(spec: AttributeSpec) -> models.AttributeRequest:
+def attribute_request(spec: AttributeSpec) -> models.AttributeRequest:
     request = models.AttributeRequest(
         name=spec.name,
         input_type=spec.input_type,
@@ -82,11 +85,13 @@ def label_requests(
         if name in seen:
             raise InvalidArgument(f"label {name!r} is listed twice")
         seen.add(name)
+        color = {"color": spec.color} if spec.color else {}
         requests.append(
             models.PatchedLabelRequest(
                 name=name,
                 type=spec.type,
-                attributes=[_attribute_request(a) for a in spec.attributes],
+                attributes=[attribute_request(a) for a in spec.attributes],
+                **color,
             )
         )
     return requests
