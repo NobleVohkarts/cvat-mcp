@@ -49,7 +49,7 @@ def test_checkbox_and_text_get_default_values():
     [
         ([], (), "at least one"),
         ([LabelSpec(name="car"), LabelSpec(name="car")], (), "twice"),
-        ([LabelSpec(name="car")], ("car",), "already has"),
+        ([LabelSpec(name="car")], ("car",), "already exists"),
         ([LabelSpec(name=" ")], (), "name"),
         (_with_attr(name="c", input_type="select"), (), "'c'"),
         (_with_attr(name="n", input_type="number", values=["0", "10"]), (), "'n'"),
@@ -319,7 +319,7 @@ def test_update_unknown_user():
 
 def test_update_add_labels_checks_existing():
     client, task = _task_client()
-    with pytest.raises(InvalidArgument, match="already has"):
+    with pytest.raises(InvalidArgument, match="already exists"):
         _update(client, add_labels=[LabelSpec(name="car")])
     task.update.assert_not_called()
 
@@ -328,6 +328,14 @@ def test_update_add_labels():
     client, task = _task_client()
     _update(client, add_labels=[LabelSpec(name="bus", type="rectangle")])
     assert [l["name"] for l in _sent(task)["labels"]] == ["bus"]
+
+
+def test_update_task_project_labels_point_to_update_project():
+    client, task = _task_client()
+    task.project_id = 3
+    with pytest.raises(InvalidArgument, match="update_project add_labels on project 3"):
+        _update(client, add_labels=[LabelSpec(name="bus")])
+    task.update.assert_not_called()
 
 
 def test_update_needs_a_field():
@@ -357,7 +365,7 @@ def test_delete_refuses_foreign_or_ownerless(owner, match):
 def test_label_names_are_stripped():
     (label,) = label_requests([LabelSpec(name=" bus ")])
     assert label.name == "bus"
-    with pytest.raises(InvalidArgument, match="already has"):
+    with pytest.raises(InvalidArgument, match="already exists"):
         label_requests([LabelSpec(name="car ")], ["car"])
 
 

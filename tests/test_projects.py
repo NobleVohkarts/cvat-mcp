@@ -1,8 +1,19 @@
 from unittest.mock import Mock
 
+import pytest
 from fakes import LABELS, Obj
 
-from cvat_mcp.services.projects import ProjectList, ProjectSummary, get_project, list_projects
+from cvat_mcp.errors import InvalidArgument
+from cvat_mcp.services.projects import (
+    ProjectList,
+    ProjectSummary,
+    SavedProject,
+    create_project,
+    get_project,
+    list_projects,
+    update_project,
+)
+from cvat_mcp.services.task_edits import LabelSpec
 
 URL = "http://cvat"
 
@@ -109,3 +120,95 @@ def test_get_project_lists_tasks_in_its_org():
     client = _client(project=_project(organization=None))
     get_project(client, URL, 4)
     assert "org_id" not in client.api_client.tasks_api.list.call_args.kwargs
+
+
+def _write_client(users=(), labels=None):
+    labels = list(LABELS) if labels is None else labels
+    project = Obj(id=4, name="Street", assignee=None, get_labels=lambda: labels)
+
+    def created(request):
+        project.name = request.name
+        if "labels" in request:
+            labels[:] = [Obj(name=l.name) for l in request.labels]
+        return project
+
+    def updated(request):
+        project.name = request.get("name", project.name)
+
+    project.update = Mock(side_effect=updated)
+    client = Obj(
+        projects=Obj(create=Mock(side_effect=created), retrieve=Mock(return_value=project)),
+        users=Obj(list=Mock(return_value=list(users))),
+    )
+    return client, project
+
+
+def _update(client, **kw):
+    args = {"name": None, "assignee": None, "add_labels": None} | kw
+    return update_project(client, URL, 4, **args)
+
+
+def test_create_project_sends_name_labels_assignee():
+    client, project = _write_client(users=[Obj(id=7, username="anna")], labels=[])
+    project.assignee = Obj(username="anna")
+    saved = create_project(client, URL, "Street", [LabelSpec(name="car")], "anna")
+    (request,), _ = client.projects.create.call_args
+    assert request.name == "Street"
+    assert [l.name for l in request.labels] == ["car"]
+    assert request.assignee_id == 7
+    assert saved == SavedProject(
+        project_id=4,
+        name="Street",
+        assignee="anna",
+        labels=["car"],
+        url="http://cvat/projects/4",
+    )
+
+
+def test_create_project_without_labels():
+    client, _ = _write_client(labels=[])
+    create_project(client, URL, "Street", None, None)
+    (request,), _ = client.projects.create.call_args
+    assert "labels" not in request
+    assert "assignee_id" not in request
+
+
+@pytest.mark.parametrize("name, labels", [("  ", None), ("Street", [])])
+def test_create_project_argument_errors_need_no_requests(name, labels):
+    client, _ = _write_client()
+    with pytest.raises(InvalidArgument):
+        create_project(client, URL, name, labels, None)
+    client.projects.create.assert_not_called()
+
+
+def test_update_project_changes_only_given_fields():
+    client, project = _write_client()
+    _update(client, name="New")
+    (request,), _ = project.update.call_args
+    assert request.to_dict() == {"name": "New"}
+    _update(client, assignee="")
+    (request,), _ = project.update.call_args
+    assert request.to_dict() == {"assignee_id": None}
+    client.users.list.assert_not_called()
+
+
+def test_update_project_nothing_to_change():
+    client, _ = _write_client()
+    with pytest.raises(InvalidArgument, match="nothing to change"):
+        _update(client)
+    client.projects.retrieve.assert_not_called()
+
+
+def test_update_project_refuses_existing_label_name():
+    client, project = _write_client()
+    with pytest.raises(InvalidArgument, match="already exists"):
+        _update(client, add_labels=[LabelSpec(name="car")])
+    project.update.assert_not_called()
+
+
+def test_update_project_adds_labels():
+    client, project = _write_client()
+    saved = _update(client, add_labels=[LabelSpec(name="bus")])
+    (request,), _ = project.update.call_args
+    assert [l["name"] for l in request.to_dict()["labels"]] == ["bus"]
+    assert saved.labels == ["car", "person"]  # what CVAT kept: the fake keeps its own labels

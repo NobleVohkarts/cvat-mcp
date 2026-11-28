@@ -72,7 +72,7 @@ def label_requests(
         if not name:
             raise InvalidArgument("a label name must not be empty")
         if name in existing:
-            raise InvalidArgument(f"the task already has a label {name!r}")
+            raise InvalidArgument(f"a label {name!r} already exists here")
         if name in seen:
             raise InvalidArgument(f"label {name!r} is listed twice")
         seen.add(name)
@@ -208,8 +208,8 @@ def update_task(
     task = client.tasks.retrieve(task_id)
     if add_labels and task.project_id is not None:
         raise InvalidArgument(
-            f"task {task_id} uses the labels of project {task.project_id}; add labels to the "
-            "project in the CVAT UI"
+            f"task {task_id} uses the labels of project {task.project_id}; add labels with "
+            f"update_project add_labels on project {task.project_id}"
         )
     if add_labels:
         label_requests(add_labels, [l.name for l in task.get_labels()])  # names new to the task
