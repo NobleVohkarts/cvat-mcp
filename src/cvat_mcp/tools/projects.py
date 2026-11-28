@@ -1,12 +1,9 @@
 from typing import Annotated
 
-import anyio
 from mcp.server.mcpserver import Context
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Resolve
 
-from cvat_mcp.confirm import YES, Answer, ask, asks, require_yes
-from cvat_mcp.errors import explain
+from cvat_mcp.confirm import YES, Answer, ask_after_check, count, require_yes
 from cvat_mcp.server import get_client, settings, tool
 from cvat_mcp.services import projects
 from cvat_mcp.services.projects import ProjectContents, ProjectDetails, ProjectList, SavedProject
@@ -26,8 +23,8 @@ def list_projects(ctx: Context, search: str | None = None, limit: int = 20) -> P
 @tool()
 def get_project(ctx: Context, project_id: int) -> ProjectDetails:
     """Use to understand one project: its labels (ids, types, attributes, colors; every task of
-    the project uses them) and its newest 50 tasks, with task_count for all of them. Use
-    list_tasks(project_id=...) for more of its tasks."""
+    the project uses them; update_label and delete_label take the ids) and its newest 50 tasks,
+    with task_count for all of them. Use list_tasks(project_id=...) for more of its tasks."""
     return projects.get_project(get_client(ctx), settings.url, project_id)
 
 
@@ -63,32 +60,15 @@ def update_project(
 
 
 async def _confirm_delete_project(ctx: Context, project_id: int):
-    arguments = {"project_id": project_id}
-    if not asks(ctx, "delete_project", arguments):
-        return YES.data  # no form: skip the CVAT requests for its text
-    try:
-        contents = await anyio.to_thread.run_sync(
-            projects.check_project_delete, get_client(ctx), project_id
-        )
-    except Exception as exc:
-        # Stop here, explained (resolvers run outside tool_errors): a plain yes would let the
-        # body delete unasked if its own check passes later (a foreign task moved out meanwhile).
-        message = explain(exc)
-        if message is None:
-            raise
-        raise ToolError(message) from exc
-    return ask(
+    return await ask_after_check(
         ctx,
         "delete_project",
-        arguments,
-        f"Delete project #{project_id} {contents.name!r} with its "
-        f"{_count(contents.task_count, 'task')} ({_count(contents.frame_count, 'frame')}) and "
-        "all their annotations? This can't be undone.",
+        {"project_id": project_id},
+        lambda: projects.check_project_delete(get_client(ctx), project_id),
+        lambda found: f"Delete project #{project_id} {found.name!r} with its "
+        f"{count(found.task_count, 'task')} ({count(found.frame_count, 'frame')}) and all their "
+        "annotations? This can't be undone.",
     )
-
-
-def _count(n: int, noun: str) -> str:
-    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 @tool(write=True, destructive_hint=True, idempotent_hint=True)

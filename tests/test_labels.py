@@ -2,10 +2,15 @@ from unittest.mock import Mock
 
 import pytest
 from fakes import Obj
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resolve import Elicit
+from mcp_types import ClientCapabilities, ElicitationCapability, FormElicitationCapability
 
+from cvat_mcp.confirm import YES
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.labels import AttributeChange, LabelDeletion, delete_label, update_label
 from cvat_mcp.services.task_edits import AttributeSpec
+from cvat_mcp.tools import labels as tools
 
 
 def _attr(attr_id, name, kind, values, default):
@@ -272,3 +277,73 @@ def test_delete_label_refuses_sublabels():
     with pytest.raises(InvalidArgument, match="part of a skeleton"):
         delete_label(client, 1, None)
     client.api_client.labels_api.destroy.assert_not_called()
+
+
+FORM_CTX = Obj(
+    client_capabilities=ClientCapabilities(
+        elicitation=ElicitationCapability(form=FormElicitationCapability())
+    ),
+    input_responses=None,
+    request_state=None,
+)
+
+
+async def _question(monkeypatch, client, attributes=None):
+    monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
+    return await tools._confirm_delete_label(FORM_CTX, 1, attributes)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "project, tasks, attributes, message",
+    [
+        (
+            True,
+            [_annotated(10, cars=1), _annotated(11, cars=2)],
+            None,
+            "Delete label 'car' of project #4 with its 3 annotations in 2 tasks?",
+        ),
+        (
+            False,
+            [_annotated(7, cars=1)],
+            None,
+            "Delete label 'car' of task #7 with its 1 annotation?",
+        ),
+        (
+            False,
+            [_annotated(7, cars=3)],
+            ["color"],
+            "Delete attribute 'color' of label 'car' of task #7 (its values on 3 annotations)?",
+        ),
+        (
+            False,
+            [_annotated(7, cars=3)],
+            ["color", "parked"],
+            "Delete attributes 'parked', 'color' of label 'car' of task #7 "
+            "(their values on 3 annotations)?",
+        ),
+    ],
+)
+async def test_confirm_delete_label_asks_with_counts(
+    monkeypatch, project, tasks, attributes, message
+):
+    label = _label(task_id=None, project_id=4) if project else _label()
+    question = await _question(monkeypatch, _delete_client(label, tasks), attributes)
+    assert isinstance(question, Elicit)
+    assert question.message == f"{message} This can't be undone."
+
+
+@pytest.mark.anyio
+async def test_confirm_delete_label_refusal_stops_the_call(monkeypatch):
+    client = _delete_client(tasks=[_annotated(7, owner=Obj(id=2, username="anna"))])
+    with pytest.raises(ToolError, match="belongs to anna"):
+        await _question(monkeypatch, client)
+
+
+@pytest.mark.anyio
+async def test_confirm_delete_label_without_form_sends_no_requests(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(tools, "get_client", lambda _ctx: client)
+    no_form = Obj(client_capabilities=None, input_responses=None, request_state=None)
+    assert await tools._confirm_delete_label(no_form, 1, None) == YES.data
+    assert client.mock_calls == []

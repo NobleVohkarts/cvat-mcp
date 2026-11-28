@@ -39,9 +39,11 @@ reports each problem as a CVAT issue on the right frame of the right job.
 | `create_task` | **write** | Create a task from image URLs or from a CVAT cloud storage (`cloud_storage_id` + `cloud_path`: a folder, glob or object), with labels or a project; waits for CVAT to process the data and leaves nothing behind if the upload fails. |
 | `update_task` | **write** | Rename a task, assign it, move it into a project or add labels (never remove them); a task in a project gets labels through `update_project`. |
 | `delete_task` | **write** | Delete a task owned by the token's CVAT account, with all its jobs, annotations and issues. |
-| `create_project` | **write** | Create a project in the personal workspace, with labels or without (a dataset import can bring them later); tasks join it with `project_id`. |
+| `create_project` | **write** | Create a project in the personal workspace, with labels (optionally colored, `#rrggbb`) or without (a dataset import can bring them later); tasks join it with `project_id`. |
 | `update_project` | **write** | Rename a project, assign it or add labels, which every task of the project gets (never remove them). |
 | `delete_project` | **write** | Delete a project owned by the token's CVAT account whose tasks are all its own, with all those tasks; asks the user first, with the task and frame counts. |
+| `update_label` | **write** | Rename a task's or project's label by id, change its color or type, add attributes or change existing ones (rename, more select/radio values, default value); a project's label changes for all its tasks; every edit keeps the label's color unless it changes it. |
+| `delete_label` | **write** | Delete a label with every object and tag that uses it, or only some of its attributes and their values; same ownership rule as `delete_task` / `delete_project`; asks the user first, with the number of annotations. |
 | `list_cloud_storages` | read | The cloud storages (buckets) CVAT knows: bucket, endpoint, prefix, owner and whether it has keys; never the keys. |
 | `create_cloud_storage` | **write** | Register an S3-compatible bucket (AWS S3, or any S3 API endpoint such as Cloudflare R2 or MinIO) by bucket, endpoint and region, with keys or anonymously; CVAT checks it can reach it; an exact repeat is refused. |
 | `update_cloud_storage` | **write** | Rename a cloud storage or replace its keys. |
@@ -61,7 +63,8 @@ GT job; the instructions say to edit ground truth only when the user explicitly 
 annotators are measured against it. Tasks and projects can be created and edited; `delete_task` and `delete_issue` are limited to
 what the token's CVAT account owns, so anyone else's tasks and issues stay untouched, and
 `delete_project` also needs every task in the project to be the account's own (CVAT deletes them
-with it, whoever owns them).
+with it, whoever owns them); so does `delete_label` for a project's label, whose objects go from
+every task of the project.
 `update_issue` isn't: it removes nothing (a resolve can be reopened; replies stay in the thread),
 so it works on any issue CVAT lets the account change. Jobs can be
 reassigned and moved through stages; ground-truth jobs can be created, and deleted in the

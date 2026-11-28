@@ -26,9 +26,7 @@ def _with_attr(**kw):
 
 
 def test_label_requests_pass_color():
-    colored, plain = label_requests(
-        [LabelSpec(name="car", color="#ff8800"), LabelSpec(name="bus")]
-    )
+    colored, plain = label_requests([LabelSpec(name="car", color="#ff8800"), LabelSpec(name="bus")])
     assert colored.color == "#ff8800"
     assert "color" not in plain  # CVAT picks one
 
