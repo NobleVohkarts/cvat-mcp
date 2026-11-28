@@ -1,0 +1,139 @@
+from typing import NamedTuple
+
+from cvat_sdk import Client, models
+from pydantic import BaseModel, ConfigDict, Field
+
+from cvat_mcp.errors import InvalidArgument
+from cvat_mcp.services.annotation_edits import check_value
+from cvat_mcp.services.task_edits import AttributeSpec, LabelType, attribute_request, check_name
+from cvat_mcp.services.tasks import org_context
+
+APPENDABLE = ("select", "radio")  # CVAT lets only these gain values; number ranges never change
+
+
+class AttributeChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="the attribute to change")
+    new_name: str | None = None
+    add_values: list[str] = Field([], description="select/radio only: values appended")
+    default_value: str | None = None
+
+
+class LabelOwner(NamedTuple):
+    label: models.Label
+    owner: object  # the raw task or project: organization, owner, tasks.count
+    is_project: bool
+
+
+def label_owner(client: Client, label_id: int) -> LabelOwner:
+    """The label and what owns it: its task, or its project (a task inside a project has the
+    project's labels). Skeleton parts are refused: CVAT edits them only through the skeleton."""
+    label, _ = client.api_client.labels_api.retrieve(label_id)
+    if label.has_parent:
+        raise InvalidArgument(
+            f"label {label_id} is part of a skeleton; edit or delete the skeleton in the CVAT UI"
+        )
+    if label.project_id is not None:
+        owner, _ = client.api_client.projects_api.retrieve(label.project_id)
+    else:
+        owner, _ = client.api_client.tasks_api.retrieve(label.task_id)
+    return LabelOwner(label, owner, label.project_id is not None)
+
+
+class UpdatedLabel(BaseModel):
+    label_id: int
+    name: str
+    color: str
+    type: str
+    attributes: list[str]
+    task_id: int | None
+    project_id: int | None
+    shared_with_tasks: int | None  # a project label: every task of the project has it
+
+
+def _changed_attribute(label, change: AttributeChange, taken: set[str]) -> models.AttributeRequest:
+    """The existing attribute, sent whole by id with only what CVAT lets change."""
+    by_name = {a.name: a for a in label.attributes}
+    current = by_name.get(change.name)
+    if current is None:
+        raise InvalidArgument(
+            f"label {label.name!r} has no attribute {change.name!r}; its attributes: "
+            + ", ".join(by_name)
+        )
+    if change.new_name is not None and change.new_name in taken - {change.name}:
+        raise InvalidArgument(f"label {label.name!r} already has an attribute {change.new_name!r}")
+    kind = current.input_type.value
+    if change.add_values and kind not in APPENDABLE:
+        raise InvalidArgument(
+            f"attribute {change.name!r} is {kind}: only select or radio attributes take more values"
+        )
+    request = models.AttributeRequest(
+        id=current.id,
+        name=change.new_name or current.name,
+        input_type=kind,
+        mutable=current.mutable,
+        values=[*current.values, *change.add_values],
+        default_value=current.default_value,
+    )
+    if change.default_value is not None:
+        check_value(request, change.default_value)
+        request.default_value = change.default_value
+    return request
+
+
+def update_label(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    client: Client,
+    label_id: int,
+    name: str | None,
+    color: str | None,
+    type_: LabelType | None,
+    add_attributes: list[AttributeSpec] | None,
+    change_attributes: list[AttributeChange] | None,
+) -> UpdatedLabel:
+    # Argument checks first: they need no requests.
+    if (name, color, type_) == (None, None, None) and not add_attributes and not change_attributes:
+        raise InvalidArgument(
+            "nothing to change: pass name, color, type, add_attributes or change_attributes"
+        )
+    check_name(name, "label")
+    added = [attribute_request(a) for a in add_attributes or []]
+    added_names = [a.name for a in added]
+    if len(set(added_names)) < len(added_names):
+        raise InvalidArgument("an attribute is listed twice in add_attributes")
+    for change in change_attributes or []:
+        if change.new_name is None and not change.add_values and change.default_value is None:
+            raise InvalidArgument(f"nothing to change for attribute {change.name!r}")
+
+    label, owner, is_project = label_owner(client, label_id)
+    if type_ is not None and str(label.type) == "skeleton":
+        raise InvalidArgument(f"label {label.name!r} is a skeleton; its type can't change")
+    existing = {a.name for a in label.attributes}
+    for new in added_names:
+        if new in existing:
+            raise InvalidArgument(f"label {label.name!r} already has an attribute {new!r}")
+    taken = existing | set(added_names)
+    changed = [_changed_attribute(label, c, taken) for c in change_attributes or []]
+
+    request = {"color": color or label.color}  # CVAT recolors a label PATCHed without one
+    if name is not None:
+        request["name"] = name.strip()
+    if type_ is not None:
+        request["type"] = type_
+    if added or changed:
+        request["attributes"] = [*added, *changed]
+    updated, _ = client.api_client.labels_api.partial_update(
+        label_id,
+        patched_label_request=models.PatchedLabelRequest(**request),
+        **org_context(owner),
+    )
+    return UpdatedLabel(
+        label_id=updated.id,
+        name=updated.name,
+        color=updated.color,
+        type=str(updated.type),
+        attributes=[a.name for a in updated.attributes],
+        task_id=updated.task_id,
+        project_id=updated.project_id,
+        shared_with_tasks=owner.tasks.count if is_project else None,
+    )
