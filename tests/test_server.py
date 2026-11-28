@@ -31,10 +31,12 @@ READ_TOOLS = [
     "create_report",
     "download_annotations",
     "get_frame_annotations",
+    "get_project",
     "get_task_overview",
     "list_cloud_storages",
     "list_issues",
     "list_jobs",
+    "list_projects",
     "list_tasks",
     "render_frame",
     "server_info",
@@ -79,6 +81,8 @@ def test_read_only_mode_registers_only_read_tools(monkeypatch, mode):
     result = registered(monkeypatch, mode)
     assert result["tools"] == READ_TOOLS
     assert 'list_jobs, e.g. stage "validation"' in result["instructions"]
+    assert "list_projects" in result["instructions"]
+    assert "delete_project" not in result["instructions"]
     assert "download_annotations for all of a job's annotations" in result["instructions"]
     assert "Write tools are disabled: the server runs in read-only mode" in result["instructions"]
     assert "create_issue" not in result["instructions"]
@@ -99,11 +103,13 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "create_cloud_storage",
         "create_gt_job",
         "create_issue",
+        "create_project",
         "create_task",
         "delete_annotations",
         "delete_cloud_storage",
         "delete_gt_job",
         "delete_issue",
+        "delete_project",
         "delete_task",
         "export_dataset",
         "import_annotations",
@@ -111,6 +117,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "update_cloud_storage",
         "update_issue",
         "update_job",
+        "update_project",
         "update_quality_settings",
         "update_task",
     ]
@@ -126,11 +133,16 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "delete_cloud_storage",
         "delete_gt_job",
         "delete_issue",
+        "delete_project",
         "delete_task",
         "export_dataset",  # overwrite=true replaces an object in the bucket
         "import_annotations",  # mode="replace" deletes the target's annotations first
     ]
     assert "update_job" in result["instructions"]
+    assert (
+        "delete_project removes only projects owned by this server's CVAT account whose tasks "
+        "are all its own" in result["instructions"]
+    )
     assert "update_quality_settings" in result["instructions"]
     assert "ground-truth jobs of tasks owned by" in result["instructions"]
     assert "call create_report, then\nrender_frame the conflict frames" in result["instructions"]
@@ -483,6 +495,8 @@ async def main():
     hopeless = {  # calls the service refuses anyway: no form for them
         "import_annotations": {"cloud_storage_id": 1, "cloud_path": "a.json", "mode": "replace"},
         "auto_annotate": {"task_id": 7, "mode": "replace", "conf_threshold": 2},
+        # the form's own check reaches CVAT first and fails: no form, the resolver reports it
+        "delete_project": {"project_id": 4},
     }
     hopeless = {name: args for name, args in hopeless.items() if name in s.REGISTERED_TOOLS}
     report["hopeless"] = await outcomes("2026-07-28", hopeless, no)
@@ -524,6 +538,7 @@ def test_confirmations_in_process(monkeypatch):
     refusals = {
         "import_annotations": "pass exactly one of job_id or task_id",
         "auto_annotate": "conf_threshold must be between 0 and 1",
+        "delete_project": "reached the service",
     }
     for name, (is_error, text, asked, _) in report.pop("hopeless").items():
         assert is_error and not asked and refusals[name] in text, (name, asked, text)

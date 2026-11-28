@@ -18,8 +18,9 @@ def is_own(obj, owner_id: int) -> bool:
     return obj.owner is not None and obj.owner.id == owner_id
 
 
-def require_own(client: Client, obj, what: str) -> None:
-    """Refuse to delete what this server's user doesn't own; others are handled in the UI."""
+def require_own(client: Client, obj, what: str):
+    """Refuse to delete what this server's user doesn't own; others are handled in the UI.
+    Returns that user."""
     me = client.users.retrieve_current_user()
     if not is_own(obj, me.id):
         owner = obj.owner.username if obj.owner else "a deleted user"
@@ -27,3 +28,4 @@ def require_own(client: Client, obj, what: str) -> None:
             f"{what} belongs to {owner}, not to this server's user {me.username}; only what it "
             "owns can be deleted here, the rest in the CVAT UI"
         )
+    return me

@@ -18,6 +18,8 @@ reports each problem as a CVAT issue on the right frame of the right job.
 | `server_info` | both | See CVAT and SDK versions, compatibility, the current user, the mode and the available tools. Call first or when something fails. |
 | `list_tasks` | both | Find tasks (newest first, `limit` ≤ 100) with frame count, status, job progress and the `total` of all matches; for a user who isn't a CVAT admin, an organization's tasks need its `project_id`. |
 | `list_jobs` | both | Find jobs across tasks by stage (e.g. `validation`: waiting for review), state, assignee, task, project or type (annotation by default, `None` for all): task, frames, stage, state, assignee, issue count (resolved included) and a UI link, newest first, `limit` ≤ 100, with the `total`; for a user who isn't a CVAT admin, an organization's jobs need `task_id` or `project_id`. |
+| `list_projects` | both | Find projects (newest first, `limit` ≤ 100) with owner, assignee, status, task count and the `total`; for a user who isn't a CVAT admin, only the personal workspace's projects (an organization's project is still read by id). |
+| `get_project` | both | Understand one project: its labels (ids, types, attributes, colors) and its newest 50 tasks, with the task count. |
 | `get_task_overview` | both | Understand one task: labels, jobs with frame ranges, stage, state, assignee, objects per label. |
 | `render_frame` | both | Look at a frame: JPEG with every box and a semi-transparent `#id label` caption drawn, plus a legend with exact boxes in original pixels. `include_clean=True` adds the same frame without annotations, for crowded frames. `region` [x1, y1, x2, y2] zooms into part of the frame (up to 4×), drawing and listing only the objects that touch it. `job_id` draws one job's annotations (e.g. ground truth). |
 | `get_frame_annotations` | both | Get exact data for one frame's objects and tags: id, label, type, box (plus points for polygons, polylines and points), attributes, source. `job_id` reads one job's annotations (e.g. ground truth). |
@@ -35,8 +37,11 @@ reports each problem as a CVAT issue on the right frame of the right job.
 | `auto_annotate` | **write** (with the extra) | Run a built-in torchvision model from the CVAT SDK (`output`: boxes, polygons, masks, skeletons or tags; default models `fasterrcnn_resnet50_fpn_v2`, `maskrcnn_resnet50_fpn_v2`, `keypointrcnn_resnet50_fpn`, `resnet50`; the `model` argument lists the alternatives) on one frame (waits, returns the new objects) or on a whole task (background run, saved every 10 frames, so a failed run keeps what it saved). Matches labels by name and counts the skipped ones; appends unless `mode="replace"` (shapes and tags, never tracks; each batch's old ones are deleted after its new ones are saved); one run at a time; tasks with overlapping jobs are refused. |
 | `get_auto_annotation_run` | **write** (with the extra) | Progress of the latest background `auto_annotate` run (only that one is kept; an older `run_id` gets it too): state, frames saved, objects saved per label, error. In memory only; a restart forgets it and stops it if it is running (the frames it saved stay). |
 | `create_task` | **write** | Create a task from image URLs or from a CVAT cloud storage (`cloud_storage_id` + `cloud_path`: a folder, glob or object), with labels or a project; waits for CVAT to process the data and leaves nothing behind if the upload fails. |
-| `update_task` | **write** | Rename a task, assign it, move it into a project or add labels (never remove them). |
+| `update_task` | **write** | Rename a task, assign it, move it into a project or add labels (never remove them); a task in a project gets labels through `update_project`. |
 | `delete_task` | **write** | Delete a task owned by the token's CVAT account, with all its jobs, annotations and issues. |
+| `create_project` | **write** | Create a project in the personal workspace, with labels or without (a dataset import can bring them later); tasks join it with `project_id`. |
+| `update_project` | **write** | Rename a project, assign it or add labels, which every task of the project gets (never remove them). |
+| `delete_project` | **write** | Delete a project owned by the token's CVAT account whose tasks are all its own, with all those tasks; asks the user first, with the task and frame counts. |
 | `list_cloud_storages` | read | The cloud storages (buckets) CVAT knows: bucket, endpoint, prefix, owner and whether it has keys; never the keys. |
 | `create_cloud_storage` | **write** | Register an S3-compatible bucket (AWS S3, or any S3 API endpoint such as Cloudflare R2 or MinIO) by bucket, endpoint and region, with keys or anonymously; CVAT checks it can reach it; an exact repeat is refused. |
 | `update_cloud_storage` | **write** | Rename a cloud storage or replace its keys. |
@@ -53,8 +58,10 @@ take explicit ids only; the SDK's `remove_annotations()`, which deletes everythi
 empty list, is never used. Tracks stay read-only here, and so do tasks with overlapping jobs
 unless one job is edited (`job_id`). Ground-truth annotations are reached with `job_id` of the
 GT job; the instructions say to edit ground truth only when the user explicitly asks, since
-annotators are measured against it. Tasks can be created and edited; `delete_task` and `delete_issue` are limited to
-what the token's CVAT account owns, so anyone else's tasks and issues stay untouched.
+annotators are measured against it. Tasks and projects can be created and edited; `delete_task` and `delete_issue` are limited to
+what the token's CVAT account owns, so anyone else's tasks and issues stay untouched, and
+`delete_project` also needs every task in the project to be the account's own (CVAT deletes them
+with it, whoever owns them).
 `update_issue` isn't: it removes nothing (a resolve can be reopened; replies stay in the thread),
 so it works on any issue CVAT lets the account change. Jobs can be
 reassigned and moved through stages; ground-truth jobs can be created, and deleted in the

@@ -59,10 +59,16 @@ def _attribute_request(spec: AttributeSpec) -> models.AttributeRequest:
     return request
 
 
+def check_name(name: str | None, what: str) -> None:
+    """A given task or project name must say something (None: not changed)."""
+    if name is not None and not name.strip():
+        raise InvalidArgument(f"the {what} name must not be empty")
+
+
 def label_requests(
     specs: list[LabelSpec], existing: Iterable[str] = ()
 ) -> list[models.PatchedLabelRequest]:
-    """CVAT label requests for new labels; names must be new to the task and unique."""
+    """CVAT label requests for new labels; names must be new to the task or project and unique."""
     if not specs:
         raise InvalidArgument("pass at least one label")
     existing, seen = set(existing), set()
@@ -72,7 +78,7 @@ def label_requests(
         if not name:
             raise InvalidArgument("a label name must not be empty")
         if name in existing:
-            raise InvalidArgument(f"the task already has a label {name!r}")
+            raise InvalidArgument(f"a label {name!r} already exists here")
         if name in seen:
             raise InvalidArgument(f"label {name!r} is listed twice")
         seen.add(name)
@@ -114,8 +120,7 @@ def create_task(
     segment_size: int | None,
 ) -> CreatedTask:
     # Argument checks first: they need no requests.
-    if not name.strip():
-        raise InvalidArgument("the task name must not be empty")
+    check_name(name, "task")
     if (labels is None) == (project_id is None):
         raise InvalidArgument(
             "pass exactly one of labels or project_id (a project's tasks use its labels)"
@@ -196,8 +201,7 @@ def update_task(
 ) -> UpdatedTask:
     if name is None and assignee is None and project_id is None and not add_labels:
         raise InvalidArgument("nothing to change: pass name, assignee, project_id or add_labels")
-    if name is not None and not name.strip():
-        raise InvalidArgument("the task name must not be empty")
+    check_name(name, "task")
     if project_id is not None and (name is not None or assignee is not None or add_labels):
         # CVAT applies only the move when project_id is in the same request
         raise InvalidArgument("pass project_id alone; change the other fields in another call")
@@ -208,8 +212,8 @@ def update_task(
     task = client.tasks.retrieve(task_id)
     if add_labels and task.project_id is not None:
         raise InvalidArgument(
-            f"task {task_id} uses the labels of project {task.project_id}; add labels to the "
-            "project in the CVAT UI"
+            f"task {task_id} uses the labels of project {task.project_id}; add labels with "
+            f"update_project add_labels on project {task.project_id}"
         )
     if add_labels:
         label_requests(add_labels, [l.name for l in task.get_labels()])  # names new to the task
