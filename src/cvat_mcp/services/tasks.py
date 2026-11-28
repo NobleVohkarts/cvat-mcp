@@ -43,7 +43,34 @@ class LabelInfo(BaseModel):
     id: int
     name: str
     type: str
+    color: str
     attributes: list[str]
+
+
+def label_infos(labels) -> list[LabelInfo]:
+    return [
+        LabelInfo(
+            id=label.id,
+            name=label.name,
+            type=str(label.type),
+            color=label.color,
+            attributes=[a.name for a in label.attributes],
+        )
+        for label in labels
+    ]
+
+
+def task_summary(task) -> TaskSummary:
+    return TaskSummary(
+        id=task.id,
+        name=task.name,
+        project_id=task.project_id,
+        frame_count=task.size,
+        status=str(task.status),
+        jobs=JobProgress(
+            total=task.jobs.count, completed=task.jobs.completed, validation=task.jobs.validation
+        ),
+    )
 
 
 class JobInfo(BaseModel):
@@ -130,7 +157,13 @@ def org_of(client: Client, task_id: int | None = None, project_id: int | None = 
         if error.status in (403, 404):
             return {}
         raise
-    return {"org_id": found.organization} if found.organization is not None else {}
+    return org_context(found)
+
+
+def org_context(obj) -> dict:
+    """The org context of a fetched task, job or project, for raw API calls about it; none for
+    the personal workspace."""
+    return {"org_id": obj.organization} if obj.organization is not None else {}
 
 
 def list_tasks(client: Client, project_id: int | None, search: str | None, limit: int) -> TaskList:
@@ -142,19 +175,7 @@ def list_tasks(client: Client, project_id: int | None, search: str | None, limit
     page, _ = client.api_client.tasks_api.list(page_size=clamp_limit(limit), sort="-id", **filters)
     return TaskList(
         total=page.count,
-        tasks=[
-            TaskSummary(
-                id=t.id,
-                name=t.name,
-                project_id=t.project_id,
-                frame_count=t.size,
-                status=str(t.status),
-                jobs=JobProgress(
-                    total=t.jobs.count, completed=t.jobs.completed, validation=t.jobs.validation
-                ),
-            )
-            for t in page.results
-        ],
+        tasks=[task_summary(t) for t in page.results],
     )
 
 
@@ -221,15 +242,7 @@ def get_task_overview(client: Client, task_id: int) -> TaskOverview:
         project_id=task.project_id,
         project_name=task.project_name,  # None when the user may not see the project
         frame_count=task.size,
-        labels=[
-            LabelInfo(
-                id=label.id,
-                name=label.name,
-                type=str(label.type),
-                attributes=[a.name for a in label.attributes],
-            )
-            for label in labels
-        ],
+        labels=label_infos(labels),
         jobs=jobs_of(task),
         objects_per_label=objects,
         total_objects=sum(objects.values()),
