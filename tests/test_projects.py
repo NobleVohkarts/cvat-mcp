@@ -5,10 +5,12 @@ from fakes import LABELS, Obj
 
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.projects import (
+    ProjectContents,
     ProjectList,
     ProjectSummary,
     SavedProject,
     create_project,
+    delete_project,
     get_project,
     list_projects,
     update_project,
@@ -212,3 +214,72 @@ def test_update_project_adds_labels():
     (request,), _ = project.update.call_args
     assert [l["name"] for l in request.to_dict()["labels"]] == ["bus"]
     assert saved.labels == ["car", "person"]  # what CVAT kept: the fake keeps its own labels
+
+
+def _delete_client(project=None, pages=((),)):
+    """pages: the task pages CVAT returns, in order (each but the last has a next page)."""
+    project = project or _project()
+    listed = Mock(
+        side_effect=[
+            (Obj(count=0, results=list(p), next="more" if i < len(pages) - 1 else None), None)
+            for i, p in enumerate(pages)
+        ]
+    )
+    removable = Obj(remove=Mock())
+    client = Obj(
+        api_client=Obj(
+            projects_api=Obj(retrieve=Mock(return_value=(project, None))),
+            tasks_api=Obj(list=listed),
+        ),
+        projects=Obj(retrieve=Mock(return_value=removable)),
+        users=Obj(retrieve_current_user=Mock(return_value=Obj(id=1, username="me"))),
+    )
+    return client, removable
+
+
+def test_delete_project_removes_own_project():
+    client, removable = _delete_client(pages=[[_task(11, size=3)], [_task(12, size=5)]])
+    assert delete_project(client, 4) == ProjectContents(
+        project_id=4, name="Street", task_count=2, frame_count=8
+    )
+    removable.remove.assert_called_once()
+    pages = [c.kwargs["page"] for c in client.api_client.tasks_api.list.call_args_list]
+    assert pages == [1, 2]
+    client.users.retrieve_current_user.assert_called_once()
+
+
+@pytest.mark.parametrize("owner, match", [("anna", "belongs to anna"), (None, "a deleted user")])
+def test_delete_project_refuses_foreign_project(owner, match):
+    project = _project(owner=owner)
+    if owner:
+        project.owner = Obj(id=2, username=owner)
+    client, removable = _delete_client(project)
+    with pytest.raises(InvalidArgument, match=match):
+        delete_project(client, 4)
+    removable.remove.assert_not_called()
+
+
+def test_delete_project_refuses_foreign_tasks():
+    client, removable = _delete_client(pages=[[_task(10), _task(11, "anna"), _task(12, "bob")]])
+    with pytest.raises(InvalidArgument, match=r"task #11 \(anna\), task #12 \(bob\);"):
+        delete_project(client, 4)
+    removable.remove.assert_not_called()
+
+
+def test_delete_project_names_five_foreign_tasks_and_counts_the_rest():
+    tasks = [_task(20 + i, f"u{i}") for i in range(7)] + [_task(30, None)]
+    client, _ = _delete_client(pages=[tasks])
+    with pytest.raises(InvalidArgument, match=r"task #24 \(u4\) and 3 more;") as raised:
+        delete_project(client, 4)
+    assert "#25" not in str(raised.value)
+
+
+def test_delete_project_checks_tasks_in_its_org():
+    client, _ = _delete_client(_project(organization=9))
+    delete_project(client, 4)
+    assert client.api_client.tasks_api.list.call_args.kwargs == {
+        "project_id": 4,
+        "page": 1,
+        "page_size": 100,
+        "org_id": 9,
+    }
