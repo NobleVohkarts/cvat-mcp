@@ -157,7 +157,13 @@ def org_of(client: Client, task_id: int | None = None, project_id: int | None = 
         if error.status in (403, 404):
             return {}
         raise
-    return {"org_id": found.organization} if found.organization is not None else {}
+    return org_context(found)
+
+
+def org_context(obj) -> dict:
+    """The org context of a fetched task, job or project, for raw API calls about it; none for
+    the personal workspace."""
+    return {"org_id": obj.organization} if obj.organization is not None else {}
 
 
 def list_tasks(client: Client, project_id: int | None, search: str | None, limit: int) -> TaskList:

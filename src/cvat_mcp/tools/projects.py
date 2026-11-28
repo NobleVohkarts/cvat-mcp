@@ -4,7 +4,7 @@ import anyio
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.resolve import Resolve
 
-from cvat_mcp.confirm import YES, Answer, ask, require_yes
+from cvat_mcp.confirm import YES, Answer, ask, asks, require_yes
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.server import get_client, settings, tool
 from cvat_mcp.services import projects
@@ -62,6 +62,9 @@ def update_project(
 
 
 async def _confirm_delete_project(ctx: Context, project_id: int):
+    arguments = {"project_id": project_id}
+    if not asks(ctx, "delete_project", arguments):
+        return YES.data  # no form: skip the CVAT requests for its text
     try:
         contents = await anyio.to_thread.run_sync(
             projects.check_project_delete, get_client(ctx), project_id
@@ -71,7 +74,7 @@ async def _confirm_delete_project(ctx: Context, project_id: int):
     return ask(
         ctx,
         "delete_project",
-        {"project_id": project_id},
+        arguments,
         f"Delete project #{project_id} {contents.name!r} with its {contents.task_count} tasks "
         f"({contents.frame_count} frames) and all their annotations? This can't be undone.",
     )

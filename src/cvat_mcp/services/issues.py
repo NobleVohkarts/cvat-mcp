@@ -4,7 +4,7 @@ from pydantic import BaseModel
 
 from cvat_mcp.errors import InvalidArgument, explain
 from cvat_mcp.services.annotations import check_frame, shape_bbox
-from cvat_mcp.services.tasks import job_url
+from cvat_mcp.services.tasks import job_url, org_context
 from cvat_mcp.services.users import is_own, require_own
 
 
@@ -176,9 +176,8 @@ def update_issue(
     comment = None
     if reply is not None:  # first, so a reply-and-close keeps its reason even if the patch fails
         # CVAT checks a create in the request's org context, not the issue's.
-        org = {"org_id": job.organization} if job.organization is not None else {}
         comment, _ = client.api_client.comments_api.create(
-            models.CommentWriteRequest(issue=issue_id, message=reply), **org
+            models.CommentWriteRequest(issue=issue_id, message=reply), **org_context(job)
         )
     if resolved is not None and resolved != issue.resolved:
         try:  # one PATCH: the SDK proxy's update() would GET the issue again
