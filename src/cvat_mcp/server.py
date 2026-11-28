@@ -91,7 +91,10 @@ if WRITE_MODE:
         "only when the user asks to fix them (reviewing or filing issues is not such a request), "
         "then render_frame again to check. Create, change or delete tasks (create_task, "
         "update_task, delete_task) only when the user asks; delete_task removes only tasks owned "
-        "by this server's CVAT account. Change jobs (update_job) or create and delete "
+        "by this server's CVAT account. Create, change or delete projects (create_project, "
+        "update_project, delete_project) only when the user asks; delete_project removes only "
+        "projects owned by this server's CVAT account whose tasks are all its own. "
+        "Change jobs (update_job) or create and delete "
         "ground-truth jobs (create_gt_job, delete_gt_job) only when the user asks; delete_gt_job "
         "removes only ground-truth jobs of tasks owned by this server's CVAT account. "
         "Ground-truth annotations: pass job_id of the ground-truth job to the annotation tools; "
@@ -122,7 +125,8 @@ INSTRUCTIONS = f"""\
 Tools for reviewing annotations in CVAT (computer vision annotation tool) and, in write mode,
 for fixing them and managing tasks and jobs.
 Mode: {settings.mcp_mode}.
-Typical flow: list_tasks (or list_jobs, e.g. stage "validation", for the jobs waiting for review)
+Typical flow: list_tasks (or list_jobs, e.g. stage "validation", for the jobs waiting for review;
+list_projects and get_project for projects, their labels and tasks)
 -> get_task_overview (labels, jobs and their frame ranges)
 -> render_frame for each frame to review (look for missing objects, wrong labels and boxes
 that miss their object) -> get_frame_annotations for exact ids and boxes
