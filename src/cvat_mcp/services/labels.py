@@ -5,8 +5,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.annotation_edits import check_value
+from cvat_mcp.services.projects import owned_project
 from cvat_mcp.services.task_edits import AttributeSpec, LabelType, attribute_request, check_name
 from cvat_mcp.services.tasks import org_context
+from cvat_mcp.services.users import require_own
 
 APPENDABLE = ("select", "radio")  # CVAT lets only these gain values; number ranges never change
 
@@ -137,3 +139,88 @@ def update_label(  # pylint: disable=too-many-arguments,too-many-positional-argu
         project_id=updated.project_id,
         shared_with_tasks=owner.tasks.count if is_project else None,
     )
+
+
+class LabelDeletion(BaseModel):
+    label_id: int
+    name: str
+    attributes: list[str]  # the attributes deleted; empty: the whole label
+    task_id: int | None
+    project_id: int | None
+    annotations: int  # objects and tags that use the label (they go, or lose those values)
+    tasks: int  # tasks those are in: the label's task, or every task of its project
+
+
+def _checked_label(client: Client, label_id: int, attributes: list[str] | None):
+    if attributes is not None and not attributes:
+        raise InvalidArgument(
+            "pass at least one attribute, or leave attributes out to delete the label"
+        )
+    label, owner, is_project = label_owner(client, label_id)
+    names = [a.name for a in label.attributes]
+    unknown = [a for a in attributes or [] if a not in names]
+    if unknown:
+        raise InvalidArgument(
+            f"label {label.name!r} has no attribute {unknown[0]!r}; its attributes: "
+            + ", ".join(names)
+        )
+    if is_project:
+        _, tasks = owned_project(client, label.project_id, "a project's labels")
+    else:
+        task = client.tasks.retrieve(label.task_id)
+        require_own(client, task, f"task #{label.task_id}")
+        tasks = [task]
+    # shortcut: downloads every task's annotations to count them; upgrade if CVAT adds
+    # per-label counts.
+    used = 0
+    for task in tasks:
+        found = task.get_annotations()
+        used += sum(o.label_id == label.id for o in (*found.shapes, *found.tracks, *found.tags))
+    return (
+        label,
+        owner,
+        LabelDeletion(
+            label_id=label.id,
+            name=label.name,
+            attributes=[a for a in names if a in (attributes or [])],
+            task_id=label.task_id,
+            project_id=label.project_id,
+            annotations=used,
+            tasks=len(tasks),
+        ),
+    )
+
+
+def check_label_delete(
+    client: Client, label_id: int, attributes: list[str] | None
+) -> LabelDeletion:
+    """What deleting the label (or only those attributes) would take; refuses unless this
+    server's user owns the label's task, or its project and every task in it."""
+    return _checked_label(client, label_id, attributes)[2]
+
+
+def delete_label(client: Client, label_id: int, attributes: list[str] | None) -> LabelDeletion:
+    label, owner, deletion = _checked_label(client, label_id, attributes)
+    labels_api, org = client.api_client.labels_api, org_context(owner)
+    if not attributes:
+        labels_api.destroy(label_id, **org)
+        return deletion
+    gone = [
+        models.AttributeRequest(
+            id=a.id,
+            name=a.name,
+            input_type=a.input_type.value,
+            mutable=a.mutable,
+            values=a.values,
+            deleted=True,
+        )
+        for a in label.attributes
+        if a.name in attributes
+    ]
+    labels_api.partial_update(
+        label_id,
+        # CVAT recolors a label PATCHed without its color
+        patched_label_request=models.PatchedLabelRequest(color=label.color, attributes=gone),
+        **org,
+    )
+    return deletion

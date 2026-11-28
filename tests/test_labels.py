@@ -4,7 +4,7 @@ import pytest
 from fakes import Obj
 
 from cvat_mcp.errors import InvalidArgument
-from cvat_mcp.services.labels import AttributeChange, update_label
+from cvat_mcp.services.labels import AttributeChange, LabelDeletion, delete_label, update_label
 from cvat_mcp.services.task_edits import AttributeSpec
 
 
@@ -19,7 +19,9 @@ def _attr(attr_id, name, kind, values, default):
     )
 
 
-def _label(task_id=7, project_id=None, has_parent=False, type="rectangle"):  # pylint: disable=redefined-builtin
+def _label(
+    task_id=7, project_id=None, has_parent=False, type="rectangle"
+):  # pylint: disable=redefined-builtin
     return Obj(
         id=1,
         name="car",
@@ -88,7 +90,9 @@ def test_update_label_adds_and_changes_attributes():
         client,
         add_attributes=[AttributeSpec(name="plate", input_type="text")],
         change_attributes=[
-            AttributeChange(name="color", new_name="paint", add_values=["green"], default_value="green")
+            AttributeChange(
+                name="color", new_name="paint", add_values=["green"], default_value="green"
+            )
         ],
     )
     sent, _ = _sent(client)
@@ -108,10 +112,19 @@ def test_update_label_adds_and_changes_attributes():
 @pytest.mark.parametrize(
     "kw, match",
     [
-        ({"change_attributes": [AttributeChange(name="weight", new_name="w")]}, "parked, color, size"),
+        (
+            {"change_attributes": [AttributeChange(name="weight", new_name="w")]},
+            "parked, color, size",
+        ),
         ({"change_attributes": [AttributeChange(name="color", new_name="parked")]}, "'parked'"),
-        ({"change_attributes": [AttributeChange(name="parked", add_values=["x"])]}, "select or radio"),
-        ({"change_attributes": [AttributeChange(name="size", add_values=["20"])]}, "select or radio"),
+        (
+            {"change_attributes": [AttributeChange(name="parked", add_values=["x"])]},
+            "select or radio",
+        ),
+        (
+            {"change_attributes": [AttributeChange(name="size", add_values=["20"])]},
+            "select or radio",
+        ),
         ({"change_attributes": [AttributeChange(name="color", default_value="pink")]}, "'color'"),
         ({"change_attributes": [AttributeChange(name="color")]}, "nothing to change"),
         ({"add_attributes": [AttributeSpec(name="color", input_type="text")]}, "already has"),
@@ -174,3 +187,88 @@ def test_update_label_refuses_type_for_skeleton():
     with pytest.raises(InvalidArgument, match="skeleton"):
         _update(client, type_="rectangle")
     client.api_client.labels_api.partial_update.assert_not_called()
+
+
+ME = Obj(id=1, username="me")
+
+
+def _annotated(task_id, owner=ME, cars=1, people=0, tags=0):
+    """A task proxy whose annotations hold `cars` car shapes, `tags` car tags, `people` others."""
+    shapes = [Obj(label_id=1)] * cars + [Obj(label_id=2)] * people
+    return Obj(
+        id=task_id,
+        owner=owner,
+        get_annotations=lambda: Obj(shapes=shapes, tracks=[], tags=[Obj(label_id=1)] * tags),
+    )
+
+
+def _delete_client(label=None, tasks=(), project_owner=ME):
+    client = _client(label)
+    client.users = Obj(retrieve_current_user=Mock(return_value=ME))
+    client.tasks = Obj(retrieve=Mock(side_effect=lambda task_id: tasks[0]))
+    client.projects = Obj(
+        retrieve=Mock(
+            return_value=Obj(
+                id=4, owner=project_owner, organization=None, get_tasks=lambda: list(tasks)
+            )
+        )
+    )
+    return client
+
+
+def test_delete_label_of_own_task():
+    client = _delete_client(tasks=[_annotated(7, cars=2, people=1, tags=1)])
+    assert delete_label(client, 1, None) == LabelDeletion(
+        label_id=1, name="car", attributes=[], task_id=7, project_id=None, annotations=3, tasks=1
+    )
+    client.api_client.labels_api.destroy.assert_called_once_with(1)
+
+
+def test_delete_label_refuses_foreign_task():
+    client = _delete_client(tasks=[_annotated(7, owner=Obj(id=2, username="anna"))])
+    with pytest.raises(InvalidArgument, match="belongs to anna"):
+        delete_label(client, 1, None)
+    client.api_client.labels_api.destroy.assert_not_called()
+
+
+def test_delete_label_of_project_refuses_foreign_tasks():
+    tasks = [_annotated(10), _annotated(11, owner=Obj(id=2, username="anna"))]
+    client = _delete_client(_label(task_id=None, project_id=4), tasks)
+    with pytest.raises(InvalidArgument, match=r"task #11 \(anna\);.*labels can be deleted here"):
+        delete_label(client, 1, None)
+    client.api_client.labels_api.destroy.assert_not_called()
+
+
+def test_delete_label_of_project_counts_every_task():
+    tasks = [_annotated(10, cars=1), _annotated(11, cars=2)]
+    client = _delete_client(_label(task_id=None, project_id=4), tasks)
+    deleted = delete_label(client, 1, None)
+    assert (deleted.project_id, deleted.annotations, deleted.tasks) == (4, 3, 2)
+
+
+def test_delete_label_attributes_only():
+    client = _delete_client(tasks=[_annotated(7, cars=3)])
+    deleted = delete_label(client, 1, ["color"])
+    client.api_client.labels_api.destroy.assert_not_called()
+    sent, _ = _sent(client)
+    assert sent["color"] == "#ff0000"
+    assert [(a["id"], a["deleted"]) for a in sent["attributes"]] == [(11, True)]
+    assert (deleted.attributes, deleted.annotations) == (["color"], 3)
+
+
+@pytest.mark.parametrize(
+    "attributes, match", [(["weight"], "parked, color, size"), ([], "at least one")]
+)
+def test_delete_label_refuses_bad_attributes(attributes, match):
+    client = _delete_client(tasks=[_annotated(7)])
+    with pytest.raises(InvalidArgument, match=match):
+        delete_label(client, 1, attributes)
+    client.api_client.labels_api.partial_update.assert_not_called()
+    client.api_client.labels_api.destroy.assert_not_called()
+
+
+def test_delete_label_refuses_sublabels():
+    client = _delete_client(_label(has_parent=True), [_annotated(7)])
+    with pytest.raises(InvalidArgument, match="part of a skeleton"):
+        delete_label(client, 1, None)
+    client.api_client.labels_api.destroy.assert_not_called()
