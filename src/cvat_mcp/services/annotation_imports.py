@@ -32,14 +32,13 @@ class ImportedAnnotations(BaseModel):
     note: str | None = None
 
 
-def _object_key(cloud_path: str) -> str:
+def object_key(
+    cloud_path: str, what: str = "annotation file (e.g. annotations/labels.json)"
+) -> str:
     """The object key; it must name one object, not a folder or a glob."""
     resources, pattern = cloud_source(cloud_path)
     if pattern or resources[0].endswith("/"):  # "street" is the folder "street/"
-        raise InvalidArgument(
-            "cloud_path must name one annotation file (e.g. annotations/labels.json), "
-            "not a folder or a glob"
-        )
+        raise InvalidArgument(f"cloud_path must name one {what}, not a folder or a glob")
     return resources[0]
 
 
@@ -54,7 +53,7 @@ def import_annotations(
 ) -> ImportedAnnotations:
     if (job_id is None) == (task_id is None):
         raise InvalidArgument("pass exactly one of job_id or task_id")
-    key = _object_key(cloud_path)
+    key = object_key(cloud_path)
     # a job knows its task and dimension: no task request for a job target
     target = client.jobs.retrieve(job_id) if job_id is not None else client.tasks.retrieve(task_id)
     what = f"job {job_id}" if job_id is not None else f"task {task_id}"
