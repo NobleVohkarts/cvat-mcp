@@ -29,6 +29,7 @@ class CloudStorageInfo(BaseModel):
     prefix: str | None
     credentials_type: str
     owner: str | None
+    organization: int | None  # None: the personal workspace; tasks and projects of it use it
     url: str
 
 
@@ -44,6 +45,7 @@ def storage_info(storage, base_url: str) -> CloudStorageInfo:
         prefix=attrs.get("prefix"),
         credentials_type=storage.credentials_type.value,
         owner=storage.owner.username if storage.owner else None,
+        organization=storage.organization,
         url=f"{base_url.rstrip('/')}/cloudstorages/update/{storage.id}",
     )
 
@@ -247,6 +249,34 @@ class CloudSource(NamedTuple):
     filename_pattern: str | None
 
 
+def object_key(cloud_path: str, what: str) -> str:
+    """The object key of one file (`what` names it for the refusal), not a folder or a glob."""
+    resources, pattern = cloud_source(cloud_path)
+    if pattern or resources[0].endswith("/"):  # "street" is the folder "street/"
+        raise InvalidArgument(f"cloud_path must name one {what}, not a folder or a glob")
+    return resources[0]
+
+
+def start_cloud_import(create, target_id: int, key: str, storage_id: int, **params) -> str:
+    """Start a CVAT import that reads `key` through the storage (the bucket keys never come
+    here) with the raw `create` endpoint; its request id."""
+    _, response = create(
+        target_id,
+        location="cloud_storage",
+        cloud_storage_id=storage_id,
+        filename=key,
+        _parse_response=False,
+        **params,
+    )
+    return json.loads(response.data)["rq_id"]  # as the SDK's uploaders read it
+
+
+def run_cloud_import(client: Client, create, target_id: int, key: str, storage_id: int, **params):
+    """start_cloud_import, then wait for it."""
+    rq_id = start_cloud_import(create, target_id, key, storage_id, **params)
+    client.wait_for_completion(rq_id, status_check_period=1)
+
+
 def cloud_source(key: str) -> CloudSource:
     """What a cloud_path selects: a glob, one object, or a folder (recursively)."""
     key = key.strip().lstrip("/")  # object keys never start with "/"
@@ -260,9 +290,14 @@ def cloud_source(key: str) -> CloudSource:
     return CloudSource([f"{folder}/"], None) if folder else CloudSource([], "*")
 
 
-def check_storage(client: Client, storage_id: int, key: str) -> None:
-    """Refuse a storage this account can't use for its personal-workspace tasks, or one whose
-    prefix doesn't cover key (an object key, folder or glob from the bucket root)."""
+def _workspace(org: int | None) -> str:
+    return "the personal workspace" if org is None else f"organization #{org}"
+
+
+def check_storage(client: Client, storage_id: int, key: str, org: int | None, *, what: str) -> None:
+    """Refuse a storage this account can't use, one of another workspace than the target `what`
+    (whose organization is `org`, None for the personal workspace), or one whose prefix doesn't
+    cover key (an object key, folder or glob from the bucket root)."""
     try:
         storage, _ = client.api_client.cloudstorages_api.retrieve(storage_id)
     except ApiException as exc:
@@ -272,10 +307,10 @@ def check_storage(client: Client, storage_id: int, key: str) -> None:
             f"no cloud storage #{storage_id} this account can use: find the bucket's id with "
             "list_cloud_storages"
         ) from None
-    if storage.organization is not None:
+    if storage.organization != org:
         raise InvalidArgument(
-            f"cloud storage #{storage_id} belongs to an organization, and this server works in "
-            "the personal workspace: register the bucket there with create_cloud_storage"
+            f"cloud storage #{storage_id} is in {_workspace(storage.organization)}, but {what} is "
+            f"in {_workspace(org)}: use a cloud storage registered in the same workspace"
         )
     prefix = attributes(storage).get("prefix", "")
     if not key.startswith(prefix):

@@ -114,6 +114,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "delete_task",
         "export_dataset",
         "import_annotations",
+        "import_dataset",
         "update_annotations",
         "update_cloud_storage",
         "update_issue",
@@ -172,6 +173,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "create_task",
         "export_dataset",  # CVAT writes into the bucket
         "import_annotations",  # CVAT reads the file from the bucket
+        "import_dataset",  # CVAT reads the zip from the bucket
         "update_cloud_storage",  # CVAT re-checks the bucket on every update
     ]
     assert "import_annotations" in result["instructions"]
@@ -181,6 +183,11 @@ def test_write_mode_adds_write_tools(monkeypatch):
     assert "keys go only to create_cloud_storage and update_cloud_storage" in result["instructions"]
     assert "never repeat keys" in result["instructions"]
     assert "list_cloud_storages for the bucket's id" in result["instructions"]
+    assert "import datasets (import_dataset) only when the user asks" in result["instructions"]
+    assert (
+        "a cloud storage goes with a task or project of the same workspace"
+        in result["instructions"]
+    )
     assert "disabled" not in result["instructions"]
     assert ("get_auto_annotation_run" in result["instructions"]) == AUTO_ANNOTATION
     for text in (result["instructions"], result["descriptions"]):  # no local files any more
@@ -583,6 +590,7 @@ LONG = {
     "create_task": {"name": "t", "labels": LABELS, "urls": ["https://e.com/a"]},
     "import_annotations": {"task_id": 1, "cloud_storage_id": 1, "cloud_path": "a.json"},
     "export_dataset": EXPORT,
+    "import_dataset": {"cloud_storage_id": 1, "cloud_path": "d.zip", "name": "n"},
     "create_report": {"task_id": 1},
     "auto_annotate": {"task_id": 1},
 }
@@ -615,7 +623,13 @@ def test_tasks_in_process(monkeypatch):
     result = run(TASKS_IN_PROCESS.replace("TESTS_DIR", tests_dir), monkeypatch, "write")
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout.strip().splitlines()[-1])
-    long_tools = {"create_task", "import_annotations", "export_dataset", "create_report"}
+    long_tools = {
+        "create_task",
+        "import_annotations",
+        "export_dataset",
+        "import_dataset",
+        "create_report",
+    }
     assert set(report["long"]) == long_tools | ({"auto_annotate"} if AUTO_ANNOTATION else set())
     for name, (is_error, text, _, task) in report["long"].items():
         assert task, (name, "not a task")

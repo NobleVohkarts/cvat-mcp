@@ -8,6 +8,7 @@ from fakes import Obj, cloud_storage, fake_client, fake_cloudstorages_api
 from pydantic import ValidationError
 
 from cvat_mcp.errors import InvalidArgument
+from cvat_mcp.services import task_edits
 from cvat_mcp.services.task_edits import (
     AttributeSpec,
     LabelSpec,
@@ -91,6 +92,7 @@ def _create_client(upload_error=None, remove_error=None, storages=(cloud_storage
     task.remove = Mock(side_effect=remove_error)
     client = Obj(
         tasks=Obj(create=Mock(return_value=task)),
+        projects=Obj(retrieve=Mock(return_value=Obj(organization=None))),
         api_client=Obj(cloudstorages_api=fake_cloudstorages_api(storages)),
     )
     return client, task
@@ -262,11 +264,38 @@ def test_path_inside_the_storage_prefix_used(path):
     task.upload_data.assert_called_once()
 
 
-def test_organization_storage_refused_before_the_task():
+def test_storage_of_another_workspace_refused_before_the_task():
     client, _ = _create_client(storages=[cloud_storage(1, "cvat", org=5)])
-    with pytest.raises(InvalidArgument, match="cloud storage #1 belongs to an organization"):
+    with pytest.raises(
+        InvalidArgument, match="organization #5, but the new task is in the personal"
+    ):
         _create(client, cloud_storage_id=1, cloud_path="street/")
     client.tasks.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "source", [{"cloud_storage_id": 1, "cloud_path": "street/"}, {"urls": [URL]}]
+)
+def test_task_in_an_org_project_is_created_in_its_org(monkeypatch, source):
+    # CVAT refuses a task for an org project without the org context (400 as an admin, 403 else)
+    client, task = _create_client(storages=[cloud_storage(1, "cvat", org=5)])
+    client.projects = Obj(retrieve=Mock(return_value=Obj(organization=5)))
+    model = Obj(id=5)
+    client.api_client.tasks_api = Obj(create=Mock(return_value=(model, None)))
+    monkeypatch.setattr(task_edits, "Task", lambda _client, m: task if m is model else None)
+    _create(client, labels=None, project_id=3, **source)
+    (spec,), kwargs = client.api_client.tasks_api.create.call_args
+    assert (spec.project_id, kwargs) == (3, {"org_id": 5})
+    client.tasks.create.assert_not_called()
+    task.upload_data.assert_called_once()
+
+
+def test_task_in_a_personal_project_needs_no_org():
+    client, task = _create_client()
+    client.projects = Obj(retrieve=Mock(return_value=Obj(organization=None)))
+    _create(client, labels=None, project_id=3, urls=[URL])
+    client.tasks.create.assert_called_once()
+    task.upload_data.assert_called_once()
 
 
 def test_unavailable_storage_points_at_its_keys():

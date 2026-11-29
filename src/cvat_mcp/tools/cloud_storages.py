@@ -21,8 +21,9 @@ def list_cloud_storages(
     ctx: Context, search: str | None = None, limit: int = 20
 ) -> CloudStorageList:
     """Use to find the cloud storages (buckets) CVAT knows: id, bucket, endpoint, prefix,
-    whether it has keys (credentials_type), and owner; never the keys. Newest first, up to
-    limit (max 100), plus total."""
+    whether it has keys (credentials_type), owner and organization (None: the personal
+    workspace; a storage goes with tasks and projects of its own workspace); never the keys.
+    Newest first, up to limit (max 100), plus total."""
     return cloud_storages.list_cloud_storages(get_client(ctx), settings.url, search, limit)
 
 

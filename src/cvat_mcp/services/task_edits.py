@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from cvat_sdk import Client
 from cvat_sdk.api_client import models
 from cvat_sdk.attributes import attribute_value_validator
-from cvat_sdk.core.proxies.tasks import ResourceType
+from cvat_sdk.core.proxies.tasks import ResourceType, Task
 from pydantic import BaseModel, ConfigDict, Field
 
 from cvat_mcp.errors import InvalidArgument, explain, is_refusal
@@ -62,6 +62,16 @@ def attribute_request(spec: AttributeSpec) -> models.AttributeRequest:
     if spec.input_type == "checkbox":
         check_value(request, request.values[0])  # the default
     return request
+
+
+def remove_quietly(obj, what: str) -> bool:
+    """Remove what this call created after a later step failed; whether it is gone."""
+    try:
+        obj.remove()
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("could not remove %s %s after a failed step", what, obj.id)
+        return False
+    return True
 
 
 def check_name(name: str | None, what: str) -> None:
@@ -140,21 +150,28 @@ def create_task(
     if labels is not None:
         spec["labels"] = label_requests(labels)
     params = {"sorting_method": "natural"}
+    # The task joins its project's workspace, else the personal one (this server creates
+    # tasks there).
+    org = client.projects.retrieve(project_id).organization if project_id is not None else None
     if urls is not None:
         _check_urls(urls)
         resources, resource_type = urls, ResourceType.REMOTE
     else:
         resources, pattern = cloud_source(cloud_path)
         # before the task: a wrong storage leaves nothing behind
-        check_storage(client, cloud_storage_id, resources[0] if resources else pattern)
+        target = resources[0] if resources else pattern
+        check_storage(client, cloud_storage_id, target, org, what="the new task")
         resource_type = ResourceType.SHARE
         params |= {"cloud_storage_id": cloud_storage_id, "use_cache": True}
         if pattern:
             params["filename_pattern"] = pattern
 
-    task = client.tasks.create(
-        models.TaskWriteRequest(**{k: v for k, v in spec.items() if v is not None})
-    )
+    request = models.TaskWriteRequest(**{k: v for k, v in spec.items() if v is not None})
+    if org is None:
+        task = client.tasks.create(request)
+    else:  # CVAT refuses a task for an org's project without that org's context
+        created, _ = client.api_client.tasks_api.create(request, org_id=org)
+        task = Task(client, created)  # the SDK's create() can't send an org
     # Two steps instead of create_from_data(), which loses the task when the upload fails.
     try:
         task.upload_data(
@@ -165,10 +182,7 @@ def create_task(
             status_check_period=1,  # the default 5 s makes even a one-image task take 5 s
         )
     except BaseException as exc:
-        try:
-            task.remove()  # an empty task is no use to anyone
-        except Exception:  # pylint: disable=broad-exception-caught
-            logger.exception("could not remove task %s after its upload failed", task.id)
+        remove_quietly(task, "task")  # an empty task is no use to anyone
         if cloud_storage_id is not None and is_refusal(exc):
             hint = f"check that cloud_path {cloud_path!r} names a folder or object with images"
             hint += keys_hint(cloud_storage_id)

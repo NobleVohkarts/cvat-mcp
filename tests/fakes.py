@@ -58,10 +58,12 @@ def fake_task(
     start_frame=0,
     frame_filter="",
     deleted_frames=(),
+    organization=None,
     **kw,
 ):
     return Obj(
         id=task_id,
+        organization=organization,
         size=size,
         overlap=overlap,
         validation_mode=validation_mode,
@@ -83,9 +85,10 @@ def fake_client(task, **repos):
     return Obj(tasks=Obj(retrieve=lambda _id: task), **repos)
 
 
-def gt_job(shapes=(), included=(0, 2), task_id=1, job_id=30, deleted=(), **kw):
+def gt_job(shapes=(), included=(0, 2), task_id=1, job_id=30, deleted=(), organization=None, **kw):
     return Obj(
         id=job_id,
+        organization=organization,
         task_id=task_id,
         type="ground_truth",
         start_frame=min(included),
@@ -96,10 +99,13 @@ def gt_job(shapes=(), included=(0, 2), task_id=1, job_id=30, deleted=(), **kw):
     )
 
 
-def annotation_job(job_id, start, stop, shapes=(), tags=(), tracks=(), task_id=1, **kw):
+def annotation_job(  # pylint: disable=too-many-arguments
+    job_id, start, stop, shapes=(), tags=(), tracks=(), task_id=1, organization=None, **kw
+):
     """An annotation job of frames start..stop."""
     return Obj(
         id=job_id,
+        organization=organization,
         task_id=task_id,
         type="annotation",
         start_frame=start,

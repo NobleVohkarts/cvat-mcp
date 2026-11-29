@@ -14,6 +14,8 @@ from cvat_mcp.services.cloud_storages import check_storage, keys_hint, object_ex
 
 
 class ExportResult(BaseModel):
+    task_id: int | None
+    project_id: int | None
     cloud_storage_id: int
     cloud_path: str  # the object key written
     replaced: bool  # an object was already there and was overwritten
@@ -55,16 +57,18 @@ def _reserved(storage_id: int, key: str) -> Iterator[None]:
 def check_format(
     client: Client,
     format_name: str,
-    dimension: str,
+    dimension,
     direction: Literal["export", "import"] = "export",
 ) -> None:
+    """dimension as CVAT gives it; None (an empty project has none yet): any enabled format."""
+    dimension = None if dimension is None else str(dimension)
     formats, _ = client.api_client.server_api.retrieve_annotation_formats()
     listed = formats.importers if direction == "import" else formats.exporters
-    names = sorted(f.name for f in listed if f.enabled and str(f.dimension) == dimension)
+    names = sorted(f.name for f in listed if f.enabled and dimension in (None, str(f.dimension)))
     if format_name not in names:
+        valid = "valid" if dimension is None else f"valid for a {dimension} task"
         raise InvalidArgument(
-            f"unknown {direction} format '{format_name}'; "
-            f"valid for a {dimension} task: {', '.join(names)}"
+            f"unknown {direction} format '{format_name}'; {valid}: {', '.join(names)}"
         )
 
 
@@ -80,10 +84,12 @@ def _exists(client: Client, storage_id: int, key: str) -> bool:
         ) from exc
 
 
-def _export(task, format_name: str, include_images: bool, storage_id: int, key: str) -> None:
+def _export(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    target, what: str, format_name: str, include_images: bool, storage_id: int, key: str
+) -> None:
     try:
         # The SDK starts the export and waits for it; CVAT uploads the file under the key.
-        task.export_dataset(
+        target.export_dataset(
             format_name,
             key,
             include_images=include_images,
@@ -92,30 +98,36 @@ def _export(task, format_name: str, include_images: bool, storage_id: int, key: 
             status_check_period=1,  # the SDK default (5 s) makes even a tiny export take 5 s
         )
     except Exception as exc:
-        if isinstance(exc, ApiException) and exc.status == 409:  # CVAT: one per task and format
+        if isinstance(exc, ApiException) and exc.status == 409:  # CVAT: one per target and format
             raise InvalidArgument(
-                f"another export of task {task.id} as {format_name} is still running (CVAT runs "
-                "one per task, format and include_images); wait for it, then call again"
+                f"another export of {what} as {format_name} is still running (CVAT runs one per "
+                "task or project and format); wait for it, then call again"
             ) from exc
         if not is_refusal(exc):
             raise
-        hint = f"check that {format_name} can export this task" + keys_hint(storage_id, "write to")
+        hint = f"check that {format_name} can export {what}" + keys_hint(storage_id, "write to")
         raise InvalidArgument(f"{explain(exc).rstrip()}; {hint}") from exc
 
 
-def export_dataset(
+def export_dataset(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     client: Client,
-    task_id: int,
+    task_id: int | None,
+    project_id: int | None,
     format_name: str,
     cloud_storage_id: int,
     cloud_path: str,
     include_images: bool,
     overwrite: bool,
 ) -> ExportResult:
+    if (task_id is None) == (project_id is None):
+        raise InvalidArgument("pass exactly one of task_id or project_id")
     key = export_key(cloud_path)
-    task = client.tasks.retrieve(task_id)
-    check_format(client, format_name, str(task.dimension))
-    check_storage(client, cloud_storage_id, key)
+    if task_id is not None:
+        target, what = client.tasks.retrieve(task_id), f"task {task_id}"
+    else:
+        target, what = client.projects.retrieve(project_id), f"project {project_id}"
+    check_format(client, format_name, target.dimension)
+    check_storage(client, cloud_storage_id, key, target.organization, what=what)
     with _reserved(cloud_storage_id, key):
         exists = _exists(client, cloud_storage_id, key)
         if exists and not overwrite:
@@ -124,8 +136,10 @@ def export_dataset(
                 "replace it, then call again with overwrite=true (or pick another cloud_path)"
             )
         started = time.monotonic()
-        _export(task, format_name, include_images, cloud_storage_id, key)
+        _export(target, what, format_name, include_images, cloud_storage_id, key)
     return ExportResult(
+        task_id=task_id,
+        project_id=project_id,
         cloud_storage_id=cloud_storage_id,
         cloud_path=key,
         replaced=exists,

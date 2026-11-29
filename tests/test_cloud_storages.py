@@ -5,6 +5,7 @@ from fakes import Obj, cloud_storage, content_listing, fake_cloudstorages_api
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.cloud_storages import (
     CloudSource,
+    check_storage,
     cloud_source,
     create_cloud_storage,
     delete_cloud_storage,
@@ -25,6 +26,8 @@ def test_storage_info_parses_attributes():
     assert (info.endpoint_url, info.region, info.prefix) == ("https://e", "auto", "street/")
     assert (info.id, info.bucket, info.provider) == (1, "cvat", "AWS_S3_BUCKET")
     assert (info.credentials_type, info.owner) == ("KEY_SECRET_KEY_PAIR", "admin")
+    assert info.organization is None
+    assert storage_info(cloud_storage(4, "cvat", org=3), "").organization == 3
     assert info.url == "http://cvat/cloudstorages/update/1"
     bare = storage_info(cloud_storage(2, "cvat"), "http://cvat/")
     assert (bare.endpoint_url, bare.region, bare.prefix) == (None, None, None)
@@ -38,6 +41,24 @@ def _client(storages=(), **repos):
 
 
 AT_R2 = f"endpoint_url={R2}&region=auto"
+
+
+@pytest.mark.parametrize("org", [None, 3])
+def test_check_storage_same_workspace_passes(org):
+    check_storage(_client([cloud_storage(1, "cvat", org=org)]), 1, "a.zip", org, what="task 7")
+
+
+@pytest.mark.parametrize(
+    "storage_org, target_org, refusal",
+    [
+        (3, None, "is in organization #3, but task 7 is in the personal workspace"),
+        (None, 3, "is in the personal workspace, but task 7 is in organization #3"),
+    ],
+)
+def test_check_storage_workspace_rule(storage_org, target_org, refusal):
+    client = _client([cloud_storage(1, "cvat", org=storage_org)])
+    with pytest.raises(InvalidArgument, match=refusal + ": use a cloud storage registered in"):
+        check_storage(client, 1, "a.zip", target_org, what="task 7")
 
 
 ME = Obj(id=1, username="admin")
