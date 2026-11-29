@@ -5,7 +5,9 @@ from mcp.server.mcpserver.resolve import Resolve
 
 from cvat_mcp.confirm import YES, Answer, ask_after_check, count, require_yes
 from cvat_mcp.server import get_client, settings, tool
-from cvat_mcp.services import projects
+from cvat_mcp.services import dataset_imports, projects
+from cvat_mcp.services.annotation_imports import DEFAULT_FORMAT
+from cvat_mcp.services.dataset_imports import ImportedDataset
 from cvat_mcp.services.projects import ProjectContents, ProjectDetails, ProjectList, SavedProject
 from cvat_mcp.services.task_edits import LabelSpec
 
@@ -83,3 +85,27 @@ def delete_project(
     be handled in the CVAT UI. Returns how many tasks and frames went with it."""
     require_yes(confirmation, f"project {project_id} was not deleted")
     return projects.delete_project(get_client(ctx), project_id)
+
+
+# open world: CVAT reads the zip from the bucket
+@tool(write=True, open_world_hint=True)
+def import_dataset(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    ctx: Context,
+    cloud_storage_id: int,
+    cloud_path: str,
+    format: str = DEFAULT_FORMAT,  # pylint: disable=redefined-builtin  # CVAT's name for it
+    project_id: int | None = None,
+    name: str | None = None,
+) -> ImportedDataset:
+    """Use to load a dataset into a project, only when the user asks: a dataset zip that holds
+    the images (cloud_path: the object key of one .zip in a CVAT cloud storage, from
+    list_cloud_storages) in any CVAT import format (default COCO 1.0). Pass project_id to import
+    into that project, or name to create a new personal-workspace project for it, which takes the
+    dataset's labels. Each subset of the dataset becomes a new task; it only adds tasks, so
+    importing the same zip twice adds them twice. A project with labels refuses dataset labels it
+    lacks. The storage must be in the same workspace as the project. Waits for CVAT, which can
+    take minutes for big datasets: wait for the answer instead of calling again. Returns the new
+    tasks and the project's labels."""
+    return dataset_imports.import_dataset(
+        get_client(ctx), settings.url, cloud_storage_id, cloud_path, format, project_id, name
+    )

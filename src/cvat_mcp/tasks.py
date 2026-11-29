@@ -32,6 +32,7 @@ LONG_TOOLS: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     "create_task": lambda _arguments: True,
     "import_annotations": lambda _arguments: True,
     "export_dataset": lambda _arguments: True,
+    "import_dataset": lambda _arguments: True,
     "create_report": lambda _arguments: True,
     "auto_annotate": lambda arguments: arguments.get("frame") is None,
 }
