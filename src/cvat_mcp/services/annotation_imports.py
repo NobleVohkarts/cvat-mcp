@@ -55,9 +55,10 @@ def import_annotations(
     if (job_id is None) == (task_id is None):
         raise InvalidArgument("pass exactly one of job_id or task_id")
     key = _object_key(cloud_path)
-    check_storage(client, cloud_storage_id, key)
     # a job knows its task and dimension: no task request for a job target
     target = client.jobs.retrieve(job_id) if job_id is not None else client.tasks.retrieve(task_id)
+    what = f"job {job_id}" if job_id is not None else f"task {task_id}"
+    check_storage(client, cloud_storage_id, key, target.organization, what=what)
     check_format(client, format_name, str(target.dimension), "import")
 
     started = time.monotonic()

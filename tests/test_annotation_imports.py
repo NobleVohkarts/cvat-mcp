@@ -112,11 +112,17 @@ def test_cloud_path_must_name_one_object(path):
     client.jobs.retrieve.assert_not_called()
 
 
-def test_organization_storage_refused_before_the_import():
+def test_storage_of_another_workspace_refused_before_the_import():
     client = _client(_task(), storages=[cloud_storage(1, "cvat", org=5)])
-    with pytest.raises(InvalidArgument, match="cloud storage #1 belongs to an organization"):
+    with pytest.raises(InvalidArgument, match="organization #5, but task 1 is in the personal"):
         _import(client, task_id=1)
     client.api_client.tasks_api.create_annotations.assert_not_called()
+
+
+def test_org_task_imports_from_its_orgs_storage():
+    client = _client(_task(organization=5), storages=[cloud_storage(1, "cvat", org=5)])
+    _import(client, task_id=1)
+    client.api_client.tasks_api.create_annotations.assert_called_once()
 
 
 def test_file_outside_the_storage_prefix_refused():

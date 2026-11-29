@@ -29,6 +29,7 @@ class CloudStorageInfo(BaseModel):
     prefix: str | None
     credentials_type: str
     owner: str | None
+    organization: int | None  # None: the personal workspace; tasks and projects of it use it
     url: str
 
 
@@ -44,6 +45,7 @@ def storage_info(storage, base_url: str) -> CloudStorageInfo:
         prefix=attrs.get("prefix"),
         credentials_type=storage.credentials_type.value,
         owner=storage.owner.username if storage.owner else None,
+        organization=storage.organization,
         url=f"{base_url.rstrip('/')}/cloudstorages/update/{storage.id}",
     )
 
@@ -260,9 +262,14 @@ def cloud_source(key: str) -> CloudSource:
     return CloudSource([f"{folder}/"], None) if folder else CloudSource([], "*")
 
 
-def check_storage(client: Client, storage_id: int, key: str) -> None:
-    """Refuse a storage this account can't use for its personal-workspace tasks, or one whose
-    prefix doesn't cover key (an object key, folder or glob from the bucket root)."""
+def _workspace(org: int | None) -> str:
+    return "the personal workspace" if org is None else f"organization #{org}"
+
+
+def check_storage(client: Client, storage_id: int, key: str, org: int | None, *, what: str) -> None:
+    """Refuse a storage this account can't use, one of another workspace than the target `what`
+    (whose organization is `org`, None for the personal workspace), or one whose prefix doesn't
+    cover key (an object key, folder or glob from the bucket root)."""
     try:
         storage, _ = client.api_client.cloudstorages_api.retrieve(storage_id)
     except ApiException as exc:
@@ -272,10 +279,10 @@ def check_storage(client: Client, storage_id: int, key: str) -> None:
             f"no cloud storage #{storage_id} this account can use: find the bucket's id with "
             "list_cloud_storages"
         ) from None
-    if storage.organization is not None:
+    if storage.organization != org:
         raise InvalidArgument(
-            f"cloud storage #{storage_id} belongs to an organization, and this server works in "
-            "the personal workspace: register the bucket there with create_cloud_storage"
+            f"cloud storage #{storage_id} is in {_workspace(storage.organization)}, but {what} is "
+            f"in {_workspace(org)}: use a cloud storage registered in the same workspace"
         )
     prefix = attributes(storage).get("prefix", "")
     if not key.startswith(prefix):

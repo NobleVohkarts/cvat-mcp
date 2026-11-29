@@ -115,7 +115,7 @@ def export_dataset(
     key = export_key(cloud_path)
     task = client.tasks.retrieve(task_id)
     check_format(client, format_name, str(task.dimension))
-    check_storage(client, cloud_storage_id, key)
+    check_storage(client, cloud_storage_id, key, task.organization, what=f"task {task_id}")
     with _reserved(cloud_storage_id, key):
         exists = _exists(client, cloud_storage_id, key)
         if exists and not overwrite:

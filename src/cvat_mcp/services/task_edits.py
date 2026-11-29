@@ -145,8 +145,13 @@ def create_task(
         resources, resource_type = urls, ResourceType.REMOTE
     else:
         resources, pattern = cloud_source(cloud_path)
-        # before the task: a wrong storage leaves nothing behind
-        check_storage(client, cloud_storage_id, resources[0] if resources else pattern)
+        # before the task: a wrong storage leaves nothing behind. The task joins its project's
+        # workspace, else the personal one (this server creates tasks there).
+        org = None
+        if project_id is not None:
+            org = client.api_client.projects_api.retrieve(project_id)[0].organization
+        target = resources[0] if resources else pattern
+        check_storage(client, cloud_storage_id, target, org, what="the new task")
         resource_type = ResourceType.SHARE
         params |= {"cloud_storage_id": cloud_storage_id, "use_cache": True}
         if pattern:
