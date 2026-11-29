@@ -64,6 +64,16 @@ def attribute_request(spec: AttributeSpec) -> models.AttributeRequest:
     return request
 
 
+def remove_quietly(obj, what: str) -> bool:
+    """Remove what this call created after a later step failed; whether it is gone."""
+    try:
+        obj.remove()
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.exception("could not remove %s %s after a failed step", what, obj.id)
+        return False
+    return True
+
+
 def check_name(name: str | None, what: str) -> None:
     """A given task or project name must say something (None: not changed)."""
     if name is not None and not name.strip():
@@ -149,7 +159,7 @@ def create_task(
         # workspace, else the personal one (this server creates tasks there).
         org = None
         if project_id is not None:
-            org = client.api_client.projects_api.retrieve(project_id)[0].organization
+            org = client.projects.retrieve(project_id).organization
         target = resources[0] if resources else pattern
         check_storage(client, cloud_storage_id, target, org, what="the new task")
         resource_type = ResourceType.SHARE
@@ -170,10 +180,7 @@ def create_task(
             status_check_period=1,  # the default 5 s makes even a one-image task take 5 s
         )
     except BaseException as exc:
-        try:
-            task.remove()  # an empty task is no use to anyone
-        except Exception:  # pylint: disable=broad-exception-caught
-            logger.exception("could not remove task %s after its upload failed", task.id)
+        remove_quietly(task, "task")  # an empty task is no use to anyone
         if cloud_storage_id is not None and is_refusal(exc):
             hint = f"check that cloud_path {cloud_path!r} names a folder or object with images"
             hint += keys_hint(cloud_storage_id)

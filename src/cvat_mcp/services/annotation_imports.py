@@ -1,4 +1,3 @@
-import json
 import time
 from typing import Literal
 
@@ -7,7 +6,7 @@ from cvat_sdk.api_client.exceptions import ApiException
 from pydantic import BaseModel
 
 from cvat_mcp.errors import InvalidArgument, explain, is_refusal
-from cvat_mcp.services.cloud_storages import check_storage, cloud_source, keys_hint
+from cvat_mcp.services.cloud_storages import check_storage, keys_hint, object_key, run_cloud_import
 from cvat_mcp.services.exports import check_format
 
 Mode = Literal["append", "replace"]
@@ -32,16 +31,6 @@ class ImportedAnnotations(BaseModel):
     note: str | None = None
 
 
-def object_key(
-    cloud_path: str, what: str = "annotation file (e.g. annotations/labels.json)"
-) -> str:
-    """The object key; it must name one object, not a folder or a glob."""
-    resources, pattern = cloud_source(cloud_path)
-    if pattern or resources[0].endswith("/"):  # "street" is the folder "street/"
-        raise InvalidArgument(f"cloud_path must name one {what}, not a folder or a glob")
-    return resources[0]
-
-
 def import_annotations(
     client: Client,
     job_id: int | None,
@@ -53,28 +42,25 @@ def import_annotations(
 ) -> ImportedAnnotations:
     if (job_id is None) == (task_id is None):
         raise InvalidArgument("pass exactly one of job_id or task_id")
-    key = object_key(cloud_path)
+    key = object_key(cloud_path, "annotation file (e.g. annotations/labels.json)")
     # a job knows its task and dimension: no task request for a job target
     target = client.jobs.retrieve(job_id) if job_id is not None else client.tasks.retrieve(task_id)
     what = f"job {job_id}" if job_id is not None else f"task {task_id}"
     check_storage(client, cloud_storage_id, key, target.organization, what=what)
-    check_format(client, format_name, str(target.dimension), "import")
+    check_format(client, format_name, target.dimension, "import")
 
     started = time.monotonic()
     try:
         api = client.api_client.jobs_api if job_id is not None else client.api_client.tasks_api
-        # CVAT reads the object through the storage: the bucket keys never come here
-        _, response = api.create_annotations(
+        run_cloud_import(
+            client,
+            api.create_annotations,
             target.id,
+            key,
+            cloud_storage_id,
             format=format_name,
-            location="cloud_storage",
-            cloud_storage_id=cloud_storage_id,
-            filename=key,
             import_mode=mode,
-            _parse_response=False,
         )
-        rq_id = json.loads(response.data)["rq_id"]  # as the SDK's AnnotationUploader reads it
-        client.wait_for_completion(rq_id, status_check_period=1)
     except Exception as exc:
         if isinstance(exc, ApiException) and exc.status == 409:  # CVAT: one import at a time
             what = f"job {job_id}" if job_id is not None else f"task {task_id}"

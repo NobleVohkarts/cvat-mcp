@@ -249,6 +249,29 @@ class CloudSource(NamedTuple):
     filename_pattern: str | None
 
 
+def object_key(cloud_path: str, what: str) -> str:
+    """The object key of one file (`what` names it for the refusal), not a folder or a glob."""
+    resources, pattern = cloud_source(cloud_path)
+    if pattern or resources[0].endswith("/"):  # "street" is the folder "street/"
+        raise InvalidArgument(f"cloud_path must name one {what}, not a folder or a glob")
+    return resources[0]
+
+
+def run_cloud_import(client: Client, create, target_id: int, key: str, storage_id: int, **params):
+    """Start a CVAT import that reads `key` through the storage (the bucket keys never come
+    here) with the raw `create` endpoint, and wait for it."""
+    _, response = create(
+        target_id,
+        location="cloud_storage",
+        cloud_storage_id=storage_id,
+        filename=key,
+        _parse_response=False,
+        **params,
+    )
+    rq_id = json.loads(response.data)["rq_id"]  # as the SDK's uploaders read it
+    client.wait_for_completion(rq_id, status_check_period=1)
+
+
 def cloud_source(key: str) -> CloudSource:
     """What a cloud_path selects: a glob, one object, or a folder (recursively)."""
     key = key.strip().lstrip("/")  # object keys never start with "/"

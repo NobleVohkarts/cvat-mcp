@@ -20,13 +20,14 @@ def _task(task_id, size=2):
     return Obj(id=task_id, name=f"subset {task_id}", size=size)
 
 
-def _project(project_id=4, organization=None, labels=("car",), before=(10,), after=(10, 11, 12)):
-    calls = iter([before, after])  # get_tasks: before the import, then after it
+def _project(organization=None, labels=("car",), listings=((10,), (10, 11, 12)), dimension="2d"):
+    """listings: what each get_tasks call returns (before the import, then after it)."""
+    calls = iter(listings)
     return Obj(
-        id=project_id,
+        id=4,
         name="Street",
         organization=organization,
-        dimension=None if not before else "2d",
+        dimension=dimension,
         get_tasks=lambda: [_task(i) for i in next(calls)],
         get_labels=lambda: [Obj(name=n) for n in labels],
         remove=Mock(),
@@ -89,7 +90,7 @@ def test_import_dataset_into_project():
 
 
 def test_import_dataset_new_project():
-    client = _client(_project(before=(), after=(11,)))
+    client = _client(_project(listings=[(11,)], dimension=None))  # new: nothing listed before
     result = _import(client, name=" Street ")
     (request,), _ = client.projects.create.call_args
     assert request.to_dict() == {"name": "Street"}  # no labels: CVAT takes the dataset's
@@ -131,7 +132,7 @@ def test_import_dataset_into_project_of_another_workspace_refused():
 
 
 def test_import_dataset_removes_the_project_it_made():
-    project = _project(before=(), after=())
+    project = _project(listings=[], dimension=None)
     client = _client(project, wait_error=MISSING_LABEL)
     with pytest.raises(InvalidArgument, match="project #4 that this call created was removed"):
         _import(client, name="Street")
@@ -163,3 +164,11 @@ def test_import_dataset_409():
     client = _client(start_error=ApiException(status=409))
     with pytest.raises(InvalidArgument, match="still running.*don't import again"):
         _import(client, project_id=4)
+
+
+def test_import_dataset_interrupted_removes_the_project_it_made():
+    project = _project(listings=[], dimension=None)
+    client = _client(project, wait_error=KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        _import(client, name="Street")
+    project.remove.assert_called_once()
