@@ -24,6 +24,17 @@ def test_check_format_lists_valid_names_for_the_dimension(name):
         check_format(Obj(api_client=FORMATS), name, "2d")
 
 
+def test_check_format_any_dimension():
+    # an empty project has no dimension yet: any enabled format of the direction will do
+    client = Obj(api_client=FORMATS)
+    check_format(client, "Kitti Raw Format 1.0", None)
+    check_format(client, "COCO 1.0", None)
+    with pytest.raises(
+        InvalidArgument, match=r"valid: COCO 1.0, Datumaro 1.0, Kitti Raw Format 1.0$"
+    ):
+        check_format(client, "Old 1.0", None)
+
+
 def test_check_format_import_direction_reads_importers():
     importers = [Obj(name="YOLO 1.1", enabled=True, dimension="2d")]
     formats = Obj(
@@ -50,7 +61,7 @@ def _client(content=(), storage=None, upload_error=None, org=None):
 
 
 def _export(client, cloud_path="exports/a.zip", overwrite=False, fmt="COCO 1.0"):
-    return export_dataset(client, 7, fmt, 1, cloud_path, False, overwrite)
+    return export_dataset(client, 7, None, fmt, 1, cloud_path, False, overwrite)
 
 
 def test_export_sends_the_key_to_the_storage():
@@ -193,3 +204,51 @@ def test_export_already_running_is_explained():
     client, _, _ = _client(upload_error=ApiException(status=409, reason="Conflict"))
     with pytest.raises(InvalidArgument, match="another export of task 7 as COCO 1.0 is still run"):
         _export(client)
+
+
+@pytest.mark.parametrize("task_id, project_id", [(None, None), (7, 4)])
+def test_export_needs_exactly_one_target(task_id, project_id):
+    client = Mock()
+    with pytest.raises(InvalidArgument, match="exactly one of task_id or project_id"):
+        export_dataset(client, task_id, project_id, "COCO 1.0", 1, "a.zip", False, False)
+    assert client.mock_calls == []
+
+
+def _project_client(error=None, org=None, storage=None):
+    client, task, _ = _client(storage=storage)
+    project = Obj(
+        id=4,
+        dimension="2d",
+        organization=org,
+        export_dataset=Mock(return_value=None, side_effect=error),
+    )
+    client.projects = Obj(retrieve=Mock(return_value=project))
+    return client, project, task
+
+
+def test_export_project_dataset():
+    client, project, task = _project_client()
+    result = export_dataset(client, None, 4, "COCO 1.0", 1, "exports/p", True, False)
+    project.export_dataset.assert_called_once_with(
+        "COCO 1.0",
+        "exports/p.zip",
+        include_images=True,
+        location=Location.CLOUD_STORAGE,
+        cloud_storage_id=1,
+        status_check_period=1,
+    )
+    task.export_dataset.assert_not_called()
+    assert (result.project_id, result.task_id, result.cloud_path) == (4, None, "exports/p.zip")
+
+
+def test_export_project_409_names_the_project():
+    client, _, _ = _project_client(error=ApiException(status=409))
+    with pytest.raises(InvalidArgument, match="another export of project 4 as COCO 1.0"):
+        export_dataset(client, None, 4, "COCO 1.0", 1, "a.zip", False, False)
+
+
+def test_export_project_storage_of_another_workspace_refused():
+    client, project, _ = _project_client(org=3)
+    with pytest.raises(InvalidArgument, match="but project 4 is in organization #3"):
+        export_dataset(client, None, 4, "COCO 1.0", 1, "a.zip", False, False)
+    project.export_dataset.assert_not_called()
