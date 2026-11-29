@@ -262,11 +262,20 @@ def test_path_inside_the_storage_prefix_used(path):
     task.upload_data.assert_called_once()
 
 
-def test_organization_storage_refused_before_the_task():
+def test_storage_of_another_workspace_refused_before_the_task():
     client, _ = _create_client(storages=[cloud_storage(1, "cvat", org=5)])
-    with pytest.raises(InvalidArgument, match="cloud storage #1 belongs to an organization"):
+    with pytest.raises(
+        InvalidArgument, match="organization #5, but the new task is in the personal"
+    ):
         _create(client, cloud_storage_id=1, cloud_path="street/")
     client.tasks.create.assert_not_called()
+
+
+def test_task_in_an_org_project_uses_the_orgs_storage():
+    client, task = _create_client(storages=[cloud_storage(1, "cvat", org=5)])
+    client.api_client.projects_api = Obj(retrieve=Mock(return_value=(Obj(organization=5), None)))
+    _create(client, labels=None, project_id=3, cloud_storage_id=1, cloud_path="street/")
+    task.upload_data.assert_called_once()
 
 
 def test_unavailable_storage_points_at_its_keys():

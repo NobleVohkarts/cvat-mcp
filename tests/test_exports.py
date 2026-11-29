@@ -35,10 +35,13 @@ def test_check_format_import_direction_reads_importers():
         check_format(client, "COCO 1.0", "2d", "import")
 
 
-def _client(content=(), storage=None, upload_error=None):
+def _client(content=(), storage=None, upload_error=None, org=None):
     """Task 7 (2d) and cloud storage #1 whose listing holds `content` ((name, type) pairs)."""
     task = Obj(
-        id=7, dimension="2d", export_dataset=Mock(return_value=None, side_effect=upload_error)
+        id=7,
+        dimension="2d",
+        organization=org,
+        export_dataset=Mock(return_value=None, side_effect=upload_error),
     )
     api = fake_cloudstorages_api([storage or cloud_storage(1, "cvat")])
     api.retrieve_content_v2 = listing = content_listing(list(content))
@@ -125,7 +128,7 @@ def _missing(*_args, **_kwargs):
 @pytest.mark.parametrize(
     "storage, match",
     [
-        (cloud_storage(1, "cvat", org=3), "belongs to an organization"),
+        (cloud_storage(1, "cvat", org=3), "organization #3, but task 7 is in the personal"),
         (cloud_storage(1, "cvat", "prefix=street/"), "covers only 'street/'"),
     ],
 )
@@ -135,6 +138,12 @@ def test_storage_checks_apply(storage, match):
         _export(client)
     listing.assert_not_called()
     task.export_dataset.assert_not_called()
+
+
+def test_org_task_exports_to_its_orgs_storage():
+    client, task, _ = _client(storage=cloud_storage(1, "cvat", org=3), org=3)
+    _export(client)
+    task.export_dataset.assert_called_once()
 
 
 def test_unknown_storage_refused():
