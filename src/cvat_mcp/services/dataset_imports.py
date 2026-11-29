@@ -1,5 +1,3 @@
-import json
-import logging
 import time
 
 from cvat_sdk import Client, models
@@ -7,13 +5,10 @@ from cvat_sdk.api_client.exceptions import ApiException
 from pydantic import BaseModel
 
 from cvat_mcp.errors import InvalidArgument, explain, is_refusal
-from cvat_mcp.services.annotation_imports import object_key
-from cvat_mcp.services.cloud_storages import check_storage, keys_hint
+from cvat_mcp.services.cloud_storages import check_storage, keys_hint, object_key, run_cloud_import
 from cvat_mcp.services.exports import check_format
 from cvat_mcp.services.projects import project_url
-from cvat_mcp.services.task_edits import check_name
-
-logger = logging.getLogger("cvat_mcp")
+from cvat_mcp.services.task_edits import check_name, remove_quietly
 
 
 class ImportedTask(BaseModel):
@@ -45,48 +40,37 @@ def _dataset_key(cloud_path: str) -> str:
     return key
 
 
-def _target(client: Client, cloud_storage_id: int, key: str, format_name: str, project_id, name):
+def _target(
+    client: Client,
+    cloud_storage_id: int,
+    key: str,
+    format_name: str,
+    project_id: int | None,
+    name: str | None,
+):
     """The project to import into, and whether this call created it. Every check runs before
     a project is created, so a refused call leaves nothing behind."""
-    if project_id is not None:
-        project = client.projects.retrieve(project_id)
-        check_storage(
-            client, cloud_storage_id, key, project.organization, what=f"project {project_id}"
-        )
-        dimension = None if project.dimension is None else str(project.dimension)
-        check_format(client, format_name, dimension, "import")
+    project = client.projects.retrieve(project_id) if project_id is not None else None
+    if project is not None:
+        org, what, dimension = project.organization, f"project {project_id}", project.dimension
+    else:  # a new project goes to the personal workspace, like every project this server makes
+        org, what, dimension = None, "a new project", None
+    check_storage(client, cloud_storage_id, key, org, what=what)
+    check_format(client, format_name, dimension, "import")
+    if project is not None:
         return project, False
-    # a new project goes to the personal workspace, like every project this server creates
-    check_storage(client, cloud_storage_id, key, None, what="a new project")
-    check_format(client, format_name, None, "import")
     # no labels: CVAT takes them from the dataset
     return client.projects.create(models.ProjectWriteRequest(name=name.strip())), True
 
 
-def _removed(project) -> str:
-    try:
-        project.remove()
-    except Exception:  # pylint: disable=broad-exception-caught
-        logger.exception("could not remove project %s after its import failed", project.id)
-        return (
-            f"; project #{project.id} that this call created could not be removed: delete it "
-            "with delete_project"
-        )
-    return f"; project #{project.id} that this call created was removed again"
-
-
-def _failed(exc: Exception, project, created: bool, format_name: str, storage_id: int):
-    """The InvalidArgument for a failed import, after removing a project this call created;
-    None for an unexpected error (the caller re-raises it)."""
-    removed = _removed(project) if created else ""
+def _failure(exc: Exception, project_id: int, format_name: str, storage_id: int) -> str:
+    """What to tell the model about a refused or concurrent import."""
     if isinstance(exc, ApiException) and exc.status == 409:  # CVAT: one import per project
-        return InvalidArgument(
-            f"another dataset import into project {project.id} is still running, most likely an "
+        return (
+            f"another dataset import into project {project_id} is still running, most likely an "
             "earlier call whose answer the client stopped waiting for; don't import again, that "
-            "would add its tasks twice: wait, then check the project with get_project" + removed
+            "would add its tasks twice: wait, then check the project with get_project"
         )
-    if not is_refusal(exc):
-        return None
     message = explain(exc).rstrip()
     if "does not have label" in message:
         hint = (
@@ -96,7 +80,7 @@ def _failed(exc: Exception, project, created: bool, format_name: str, storage_id
     else:
         hint = f"check that cloud_path is a {format_name} dataset zip with the images"
         hint += keys_hint(storage_id)
-    return InvalidArgument(f"{message}; {hint}{removed}")
+    return f"{message}; {hint}"
 
 
 def import_dataset(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -117,24 +101,32 @@ def import_dataset(  # pylint: disable=too-many-arguments,too-many-positional-ar
     key = _dataset_key(cloud_path)
     project, created = _target(client, cloud_storage_id, key, format_name, project_id, name)
 
-    before = {t.id for t in project.get_tasks()}
+    before = set() if created else {t.id for t in project.get_tasks()}
     started = time.monotonic()
     try:
-        # CVAT reads the zip through the storage (the SDK's import_dataset uploads local files)
-        _, response = client.api_client.projects_api.create_dataset(
+        # the raw endpoint: the SDK's import_dataset only uploads local files
+        run_cloud_import(
+            client,
+            client.api_client.projects_api.create_dataset,
             project.id,
+            key,
+            cloud_storage_id,
             format=format_name,
-            location="cloud_storage",
-            cloud_storage_id=cloud_storage_id,
-            filename=key,
-            _parse_response=False,
         )
-        client.wait_for_completion(json.loads(response.data)["rq_id"], status_check_period=1)
-    except Exception as exc:
-        failure = _failed(exc, project, created, format_name, cloud_storage_id)
-        if failure is None:
+    except BaseException as exc:
+        removed = ""
+        if created:  # also when interrupted: an empty project is no use to anyone
+            gone = remove_quietly(project, "project")
+            removed = f"; project #{project.id} that this call created " + (
+                "was removed again"
+                if gone
+                else "could not be removed: delete it with delete_project"
+            )
+        conflict = isinstance(exc, ApiException) and exc.status == 409
+        if not isinstance(exc, Exception) or not (conflict or is_refusal(exc)):
             raise
-        raise failure from exc
+        message = _failure(exc, project.id, format_name, cloud_storage_id)
+        raise InvalidArgument(message + removed) from exc
     return ImportedDataset(
         project_id=project.id,
         name=project.name,

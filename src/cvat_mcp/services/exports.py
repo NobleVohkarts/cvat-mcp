@@ -57,10 +57,11 @@ def _reserved(storage_id: int, key: str) -> Iterator[None]:
 def check_format(
     client: Client,
     format_name: str,
-    dimension: str | None,
+    dimension,
     direction: Literal["export", "import"] = "export",
 ) -> None:
-    """dimension None (an empty project has none yet): any enabled format of the direction."""
+    """dimension as CVAT gives it; None (an empty project has none yet): any enabled format."""
+    dimension = None if dimension is None else str(dimension)
     formats, _ = client.api_client.server_api.retrieve_annotation_formats()
     listed = formats.importers if direction == "import" else formats.exporters
     names = sorted(f.name for f in listed if f.enabled and dimension in (None, str(f.dimension)))
@@ -100,7 +101,7 @@ def _export(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         if isinstance(exc, ApiException) and exc.status == 409:  # CVAT: one per target and format
             raise InvalidArgument(
                 f"another export of {what} as {format_name} is still running (CVAT runs one per "
-                f"task or project and format); wait for it, then call again"
+                "task or project and format); wait for it, then call again"
             ) from exc
         if not is_refusal(exc):
             raise
@@ -125,8 +126,7 @@ def export_dataset(  # pylint: disable=too-many-arguments,too-many-positional-ar
         target, what = client.tasks.retrieve(task_id), f"task {task_id}"
     else:
         target, what = client.projects.retrieve(project_id), f"project {project_id}"
-    dimension = None if target.dimension is None else str(target.dimension)
-    check_format(client, format_name, dimension)
+    check_format(client, format_name, target.dimension)
     check_storage(client, cloud_storage_id, key, target.organization, what=what)
     with _reserved(cloud_storage_id, key):
         exists = _exists(client, cloud_storage_id, key)

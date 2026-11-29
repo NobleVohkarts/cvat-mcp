@@ -43,20 +43,20 @@ def _client(storages=(), **repos):
 AT_R2 = f"endpoint_url={R2}&region=auto"
 
 
+@pytest.mark.parametrize("org", [None, 3])
+def test_check_storage_same_workspace_passes(org):
+    check_storage(_client([cloud_storage(1, "cvat", org=org)]), 1, "a.zip", org, what="task 7")
+
+
 @pytest.mark.parametrize(
     "storage_org, target_org, refusal",
     [
-        (None, None, None),
-        (3, 3, None),
         (3, None, "is in organization #3, but task 7 is in the personal workspace"),
         (None, 3, "is in the personal workspace, but task 7 is in organization #3"),
     ],
 )
 def test_check_storage_workspace_rule(storage_org, target_org, refusal):
     client = _client([cloud_storage(1, "cvat", org=storage_org)])
-    if refusal is None:
-        check_storage(client, 1, "a.zip", target_org, what="task 7")
-        return
     with pytest.raises(InvalidArgument, match=refusal + ": use a cloud storage registered in"):
         check_storage(client, 1, "a.zip", target_org, what="task 7")
 

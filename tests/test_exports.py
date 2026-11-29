@@ -60,8 +60,16 @@ def _client(content=(), storage=None, upload_error=None, org=None):
     return client, task, listing
 
 
-def _export(client, cloud_path="exports/a.zip", overwrite=False, fmt="COCO 1.0"):
-    return export_dataset(client, 7, None, fmt, 1, cloud_path, False, overwrite)
+def _export(  # pylint: disable=too-many-arguments
+    client,
+    cloud_path="exports/a.zip",
+    overwrite=False,
+    fmt="COCO 1.0",
+    task_id=7,
+    project_id=None,
+    images=False,
+):
+    return export_dataset(client, task_id, project_id, fmt, 1, cloud_path, images, overwrite)
 
 
 def test_export_sends_the_key_to_the_storage():
@@ -228,7 +236,7 @@ def _project_client(error=None, org=None, storage=None):
 
 def test_export_project_dataset():
     client, project, task = _project_client()
-    result = export_dataset(client, None, 4, "COCO 1.0", 1, "exports/p", True, False)
+    result = _export(client, "exports/p", task_id=None, project_id=4, images=True)
     project.export_dataset.assert_called_once_with(
         "COCO 1.0",
         "exports/p.zip",
@@ -244,11 +252,11 @@ def test_export_project_dataset():
 def test_export_project_409_names_the_project():
     client, _, _ = _project_client(error=ApiException(status=409))
     with pytest.raises(InvalidArgument, match="another export of project 4 as COCO 1.0"):
-        export_dataset(client, None, 4, "COCO 1.0", 1, "a.zip", False, False)
+        _export(client, "a.zip", task_id=None, project_id=4)
 
 
 def test_export_project_storage_of_another_workspace_refused():
     client, project, _ = _project_client(org=3)
     with pytest.raises(InvalidArgument, match="but project 4 is in organization #3"):
-        export_dataset(client, None, 4, "COCO 1.0", 1, "a.zip", False, False)
+        _export(client, "a.zip", task_id=None, project_id=4)
     project.export_dataset.assert_not_called()

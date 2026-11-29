@@ -273,7 +273,7 @@ def test_storage_of_another_workspace_refused_before_the_task():
 
 def test_task_in_an_org_project_uses_the_orgs_storage():
     client, task = _create_client(storages=[cloud_storage(1, "cvat", org=5)])
-    client.api_client.projects_api = Obj(retrieve=Mock(return_value=(Obj(organization=5), None)))
+    client.projects = Obj(retrieve=Mock(return_value=Obj(organization=5)))
     _create(client, labels=None, project_id=3, cloud_storage_id=1, cloud_path="street/")
     task.upload_data.assert_called_once()
 
