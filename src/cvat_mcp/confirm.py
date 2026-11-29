@@ -4,12 +4,15 @@ show a form; clients that can't run them as before."""
 from collections.abc import Callable, Mapping
 from typing import Any
 
+import anyio
 from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit
 from mcp_types import ClientCapabilities, ElicitResult
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+from cvat_mcp.errors import explain
 
 
 class Confirm(BaseModel):
@@ -38,6 +41,7 @@ def _overwrite(arguments: Mapping[str, Any]) -> bool:
 RISKY: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     "delete_task": _always,
     "delete_project": _always,
+    "delete_label": _always,
     "delete_gt_job": _always,
     "delete_cloud_storage": _always,
     "import_annotations": _replace,
@@ -77,6 +81,32 @@ def asks(ctx: Context, tool: str, arguments: Mapping[str, Any]) -> bool:
     # so a retry must never skip it (e.g. a retry whose capabilities went missing).
     retry = ctx.input_responses is not None or ctx.request_state is not None
     return retry or can_show_form(ctx.client_capabilities)
+
+
+async def ask_after_check(
+    ctx: Context,
+    tool: str,
+    arguments: Mapping[str, Any],
+    check: Callable[[], Any],
+    question: Callable[[Any], str],
+):
+    """ask() for a question whose text needs CVAT (counts): nothing is fetched when no form will
+    show. A refused or failed check stops the call here, explained (resolvers run outside
+    tool_errors): a plain yes would let the body run unasked if its own check passed later."""
+    if not asks(ctx, tool, arguments):
+        return YES.data
+    try:
+        found = await anyio.to_thread.run_sync(check)
+    except Exception as exc:
+        message = explain(exc)
+        if message is None:
+            raise
+        raise ToolError(message) from exc
+    return ask(ctx, tool, arguments, question(found))
+
+
+def count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 def answered_yes(responses: Mapping[str, Any] | None) -> bool:

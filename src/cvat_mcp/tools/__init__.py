@@ -6,6 +6,7 @@ from cvat_mcp.tools import (  # noqa: F401
     exports,
     issues,
     jobs,
+    labels,
     projects,
     quality,
     server_info,

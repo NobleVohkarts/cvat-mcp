@@ -5,6 +5,7 @@ from cvat_sdk.api_client.exceptions import ApiException
 from cvat_sdk.core.exceptions import BackgroundRequestException
 from cvat_sdk.core.proxies.tasks import ResourceType
 from fakes import Obj, cloud_storage, fake_client, fake_cloudstorages_api
+from pydantic import ValidationError
 
 from cvat_mcp.errors import InvalidArgument
 from cvat_mcp.services.task_edits import (
@@ -22,6 +23,17 @@ COLOR = AttributeSpec(name="color", input_type="select", values=["red", "blue"])
 
 def _with_attr(**kw):
     return [LabelSpec(name="car", attributes=[AttributeSpec(**kw)])]
+
+
+def test_label_requests_pass_color():
+    colored, plain = label_requests([LabelSpec(name="car", color="#ff8800"), LabelSpec(name="bus")])
+    assert colored.color == "#ff8800"
+    assert "color" not in plain  # CVAT picks one
+
+
+def test_label_spec_refuses_bad_color():
+    with pytest.raises(ValidationError):
+        LabelSpec(name="car", color="red")
 
 
 def test_label_requests_build_cvat_labels():

@@ -258,7 +258,9 @@ def test_delete_project_refuses_foreign_project(owner, match):
 
 def test_delete_project_refuses_foreign_tasks():
     client, project = _delete_client(tasks=[_task(10), _task(11, "anna"), _task(12, "bob")])
-    with pytest.raises(InvalidArgument, match=r"task #11 \(anna\), task #12 \(bob\);"):
+    with pytest.raises(
+        InvalidArgument, match=r"task #11 \(anna\), task #12 \(bob\); a project can be deleted here"
+    ):
         delete_project(client, 4)
     project.remove.assert_not_called()
 

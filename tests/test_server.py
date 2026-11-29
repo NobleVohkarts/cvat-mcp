@@ -109,6 +109,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "delete_cloud_storage",
         "delete_gt_job",
         "delete_issue",
+        "delete_label",
         "delete_project",
         "delete_task",
         "export_dataset",
@@ -117,6 +118,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "update_cloud_storage",
         "update_issue",
         "update_job",
+        "update_label",
         "update_project",
         "update_quality_settings",
         "update_task",
@@ -133,6 +135,7 @@ def test_write_mode_adds_write_tools(monkeypatch):
         "delete_cloud_storage",
         "delete_gt_job",
         "delete_issue",
+        "delete_label",
         "delete_project",
         "delete_task",
         "export_dataset",  # overwrite=true replaces an object in the bucket
@@ -142,6 +145,10 @@ def test_write_mode_adds_write_tools(monkeypatch):
     assert (
         "delete_project removes only projects owned by this server's CVAT account whose tasks "
         "are all its own" in result["instructions"]
+    )
+    assert (
+        "delete_label removes only labels of tasks owned by this server's CVAT account or of "
+        "projects whose tasks are all its own" in result["instructions"]
     )
     assert "update_quality_settings" in result["instructions"]
     assert "ground-truth jobs of tasks owned by" in result["instructions"]
@@ -497,6 +504,7 @@ async def main():
         "auto_annotate": {"task_id": 7, "mode": "replace", "conf_threshold": 2},
         # the form's own check reaches CVAT first and fails: no form, the resolver reports it
         "delete_project": {"project_id": 4},
+        "delete_label": {"label_id": 1},
     }
     hopeless = {name: args for name, args in hopeless.items() if name in s.REGISTERED_TOOLS}
     report["hopeless"] = await outcomes("2026-07-28", hopeless, no)
@@ -539,6 +547,7 @@ def test_confirmations_in_process(monkeypatch):
         "import_annotations": "pass exactly one of job_id or task_id",
         "auto_annotate": "conf_threshold must be between 0 and 1",
         "delete_project": "reached the service",
+        "delete_label": "reached the service",
     }
     for name, (is_error, text, asked, _) in report.pop("hopeless").items():
         assert is_error and not asked and refusals[name] in text, (name, asked, text)
