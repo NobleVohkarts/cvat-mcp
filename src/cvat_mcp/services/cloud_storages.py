@@ -257,9 +257,9 @@ def object_key(cloud_path: str, what: str) -> str:
     return resources[0]
 
 
-def run_cloud_import(client: Client, create, target_id: int, key: str, storage_id: int, **params):
+def start_cloud_import(create, target_id: int, key: str, storage_id: int, **params) -> str:
     """Start a CVAT import that reads `key` through the storage (the bucket keys never come
-    here) with the raw `create` endpoint, and wait for it."""
+    here) with the raw `create` endpoint; its request id."""
     _, response = create(
         target_id,
         location="cloud_storage",
@@ -268,7 +268,12 @@ def run_cloud_import(client: Client, create, target_id: int, key: str, storage_i
         _parse_response=False,
         **params,
     )
-    rq_id = json.loads(response.data)["rq_id"]  # as the SDK's uploaders read it
+    return json.loads(response.data)["rq_id"]  # as the SDK's uploaders read it
+
+
+def run_cloud_import(client: Client, create, target_id: int, key: str, storage_id: int, **params):
+    """start_cloud_import, then wait for it."""
+    rq_id = start_cloud_import(create, target_id, key, storage_id, **params)
     client.wait_for_completion(rq_id, status_check_period=1)
 
 

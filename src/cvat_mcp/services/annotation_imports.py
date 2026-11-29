@@ -63,7 +63,6 @@ def import_annotations(
         )
     except Exception as exc:
         if isinstance(exc, ApiException) and exc.status == 409:  # CVAT: one import at a time
-            what = f"job {job_id}" if job_id is not None else f"task {task_id}"
             raise InvalidArgument(
                 f"another annotation import into {what} is still running, most likely an earlier "
                 "call whose answer the client stopped waiting for (a failing import takes about a "

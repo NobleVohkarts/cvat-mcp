@@ -5,7 +5,12 @@ from cvat_sdk.api_client.exceptions import ApiException
 from pydantic import BaseModel
 
 from cvat_mcp.errors import InvalidArgument, explain, is_refusal
-from cvat_mcp.services.cloud_storages import check_storage, keys_hint, object_key, run_cloud_import
+from cvat_mcp.services.cloud_storages import (
+    check_storage,
+    keys_hint,
+    object_key,
+    start_cloud_import,
+)
 from cvat_mcp.services.exports import check_format
 from cvat_mcp.services.projects import project_url
 from cvat_mcp.services.task_edits import check_name, remove_quietly
@@ -21,7 +26,9 @@ class ImportedDataset(BaseModel):
     project_id: int
     name: str
     created: bool  # this call made the project for the dataset
-    tasks: list[ImportedTask]  # the tasks the import added, one per dataset subset
+    # the tasks the import added, one per dataset subset: the project's tasks that weren't there
+    # before it (a task someone else adds meanwhile would show here too)
+    tasks: list[ImportedTask]
     labels: list[str]
     format: str
     cloud_storage_id: int
@@ -83,6 +90,24 @@ def _failure(exc: Exception, project_id: int, format_name: str, storage_id: int)
     return f"{message}; {hint}"
 
 
+def _fail(exc: Exception, project, created: bool, format_name: str, storage_id: int):
+    """Raise for an import that won't fill the project, after removing the project this call
+    made; the removal is told either way (as the message, or as a note on an unexpected error)."""
+    removed = ""
+    if created:
+        gone = remove_quietly(project, "project")
+        removed = f"; project #{project.id} that this call created " + (
+            "was removed again" if gone else "could not be removed: delete it with delete_project"
+        )
+    conflict = isinstance(exc, ApiException) and exc.status == 409
+    if not (conflict or is_refusal(exc)):
+        if removed:
+            exc.add_note(removed.lstrip("; "))
+        raise exc
+    message = _failure(exc, project.id, format_name, storage_id)
+    raise InvalidArgument(message + removed) from exc
+
+
 def import_dataset(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     client: Client,
     base_url: str,
@@ -105,28 +130,26 @@ def import_dataset(  # pylint: disable=too-many-arguments,too-many-positional-ar
     started = time.monotonic()
     try:
         # the raw endpoint: the SDK's import_dataset only uploads local files
-        run_cloud_import(
-            client,
+        rq_id = start_cloud_import(
             client.api_client.projects_api.create_dataset,
             project.id,
             key,
             cloud_storage_id,
             format=format_name,
         )
-    except BaseException as exc:
-        removed = ""
-        if created:  # also when interrupted: an empty project is no use to anyone
-            gone = remove_quietly(project, "project")
-            removed = f"; project #{project.id} that this call created " + (
-                "was removed again"
-                if gone
-                else "could not be removed: delete it with delete_project"
-            )
-        conflict = isinstance(exc, ApiException) and exc.status == 409
-        if not isinstance(exc, Exception) or not (conflict or is_refusal(exc)):
-            raise
-        message = _failure(exc, project.id, format_name, cloud_storage_id)
-        raise InvalidArgument(message + removed) from exc
+    except Exception as exc:  # nothing started: a project this call made is no use to anyone
+        _fail(exc, project, created, format_name, cloud_storage_id)
+    try:
+        client.wait_for_completion(rq_id, status_check_period=1)
+    except Exception as exc:
+        if is_refusal(exc):  # CVAT's import failed: nothing more will come into the project
+            _fail(exc, project, created, format_name, cloud_storage_id)
+        # only the waiting broke off (network, a 5xx, a timeout): keep the project
+        exc.add_note(
+            f"the import into project #{project.id} may still be running in CVAT: check the "
+            "project with get_project before importing again"
+        )
+        raise
     return ImportedDataset(
         project_id=project.id,
         name=project.name,
