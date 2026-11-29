@@ -166,9 +166,26 @@ def test_import_dataset_409():
         _import(client, project_id=4)
 
 
-def test_import_dataset_interrupted_removes_the_project_it_made():
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), ApiException(status=502)])
+def test_import_dataset_keeps_the_new_project_while_cvat_may_still_import(error):
+    # waiting broke off, but CVAT's import may still be filling the project: never remove it
     project = _project(listings=[], dimension=None)
-    client = _client(project, wait_error=KeyboardInterrupt())
-    with pytest.raises(KeyboardInterrupt):
+    client = _client(project, wait_error=error)
+    with pytest.raises(type(error)) as raised:
+        _import(client, name="Street")
+    project.remove.assert_not_called()
+    if isinstance(error, Exception):
+        assert "may still be running in CVAT" in " ".join(raised.value.__notes__)
+
+
+@pytest.mark.parametrize(
+    "remove_error, says", [(None, "removed again"), (OSError(), "delete_project")]
+)
+def test_import_dataset_that_never_started_removes_the_new_project(remove_error, says):
+    project = _project(listings=[], dimension=None)
+    project.remove.side_effect = remove_error
+    client = _client(project, start_error=ApiException(status=500))
+    with pytest.raises(ApiException) as raised:
         _import(client, name="Street")
     project.remove.assert_called_once()
+    assert says in " ".join(raised.value.__notes__)

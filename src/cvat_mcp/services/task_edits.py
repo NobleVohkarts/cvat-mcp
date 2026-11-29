@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from cvat_sdk import Client
 from cvat_sdk.api_client import models
 from cvat_sdk.attributes import attribute_value_validator
-from cvat_sdk.core.proxies.tasks import ResourceType
+from cvat_sdk.core.proxies.tasks import ResourceType, Task
 from pydantic import BaseModel, ConfigDict, Field
 
 from cvat_mcp.errors import InvalidArgument, explain, is_refusal
@@ -150,16 +150,15 @@ def create_task(
     if labels is not None:
         spec["labels"] = label_requests(labels)
     params = {"sorting_method": "natural"}
+    # The task joins its project's workspace, else the personal one (this server creates
+    # tasks there).
+    org = client.projects.retrieve(project_id).organization if project_id is not None else None
     if urls is not None:
         _check_urls(urls)
         resources, resource_type = urls, ResourceType.REMOTE
     else:
         resources, pattern = cloud_source(cloud_path)
-        # before the task: a wrong storage leaves nothing behind. The task joins its project's
-        # workspace, else the personal one (this server creates tasks there).
-        org = None
-        if project_id is not None:
-            org = client.projects.retrieve(project_id).organization
+        # before the task: a wrong storage leaves nothing behind
         target = resources[0] if resources else pattern
         check_storage(client, cloud_storage_id, target, org, what="the new task")
         resource_type = ResourceType.SHARE
@@ -167,9 +166,12 @@ def create_task(
         if pattern:
             params["filename_pattern"] = pattern
 
-    task = client.tasks.create(
-        models.TaskWriteRequest(**{k: v for k, v in spec.items() if v is not None})
-    )
+    request = models.TaskWriteRequest(**{k: v for k, v in spec.items() if v is not None})
+    if org is None:
+        task = client.tasks.create(request)
+    else:  # CVAT refuses a task for an org's project without that org's context
+        created, _ = client.api_client.tasks_api.create(request, org_id=org)
+        task = Task(client, created)  # the SDK's create() can't send an org
     # Two steps instead of create_from_data(), which loses the task when the upload fails.
     try:
         task.upload_data(
